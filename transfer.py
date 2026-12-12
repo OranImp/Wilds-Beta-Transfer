@@ -202,12 +202,18 @@ def merge(a,x,b,y,sid,eb):
  raw=sc.pack_save(bytes(q),sid)
  verify(raw)
  return raw,stats,records,skips
-def choose(label,seq):
+def choose(label,seq,*,character=False):
  if not seq:raise ValueError(label+'没有可选项。请先在两个版本创建角色，保存并退出。')
  print('\n'+label)
  for i,(title,_) in enumerate(seq,1):print(f'  {i}. {title}')
- n=input('输入序号，回车退出 > ').strip()
- if not n:raise SystemExit()
+ if character:
+  while True:
+   n=input('输入角色序号，Q 退出 > ').strip()
+   if n.upper()=='Q':raise SystemExit()
+   if n:break
+ else:
+  n=input('输入序号，回车退出 > ').strip()
+  if not n:raise SystemExit()
  if not n.isdigit() or not 1<=int(n)<=len(seq):raise ValueError('序号无效')
  return seq[int(n)-1][1]
 def closed():
@@ -400,35 +406,86 @@ def slot(p,i,count):
  if not u(p,d[h('Active')][0]+12):return end,None,d
  s,e,t=sub(p,d,'_BasicData')[h('CharName')]
  return end,p[s+12:s+12+2*u(p,s+8)].decode('utf-16le').rstrip('\0'),d
+CLOUD='https://store.steampowered.com/account/remotestorageapp/?appid=2246340'
+def source_file(text):
+ p=checked_path(Path(text.strip().strip('"')).absolute())
+ if p.is_dir():
+  matches=[]
+  for folder in (p,p/'win64_save',p/'remote/win64_save',p/'Retail'):
+   checked_path(folder)
+   for f in folder.glob('*.bin'):
+    if re.search(r'data001Slot(?: \(\d+\))?\.bin$',f.name,re.I) and 'ss4_' not in f.name.lower():
+     matches.append(f)
+  if len(matches)!=1:
+   raise ValueError('找到多份正式版存档，请直接拖入指定文件。' if matches else '该目录未找到 data001Slot.bin，请拖入正式版角色文件。')
+  p=checked_path(matches[0])
+ if not p.is_file() or p.suffix.lower()!='.bin' or 'ss4_' in p.name.lower():
+  raise ValueError('请拖入正式版 data001Slot.bin，不能使用 Beta 存档、网页或压缩包。')
+ return p
+
+def external_bytes(p):
+ with p.open('rb') as f:
+  data=f.read(32*1024*1024+1)
+ if not 28<=len(data)<=32*1024*1024 or data[:4]!=b'DSSS' or not 0<int.from_bytes(data[-12:-4],'little')<=len(data):
+  raise ValueError('文件不完整或格式不符，请重新下载正式版 data001Slot.bin。')
+ return data
+
+def ask_source():
+ print('无需安装正式版。请使用与 Beta 同一账号的正式版 data001Slot.bin。')
+ print('只有云存档？输入 C 打开 Steam 官方页面，登录后下载 win64_save 下的 data001Slot.bin，再拖入这里。')
+ print(CLOUD)
+ while True:
+  value=input('拖入文件或所在文件夹，按回车确认；C 打开网页，直接回车取消 > ').strip()
+  if not value:return None
+  if value.upper()=='C':
+   try:os.startfile(CLOUD)
+   except OSError:print('请手动在浏览器打开上方网址。')
+   continue
+  try:
+   path=source_file(value)
+   return path,external_bytes(path)
+  except (ValueError,OSError) as exc:print(exc)
+
 def run(user,action,backups):
  global sc
  sid=int(user.name)+76561197960265728
  ret=user/'2246340/remote/win64_save';beta=user/'3065170/remote/win64_save'
+ if action in ('1','4'):print('正在读取本地存档，请稍候。看到输入提示后再操作，无需重复按回车。',flush=True)
  old=snapshot(ret,beta)
  home=backups/user.name
  save=home/datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')
  if action in ('2','3'):
   return manage(action,home,save,ret,beta,old)
+ source=old.get(('Retail','data001Slot.bin'))
+ external=None
+ if action=='4' or source is None:
+  selected=ask_source()
+  if not selected:return
+  external,source=selected
+  print('只读来源',external)
  sc=load_core()
- print('正在读取正式版角色，请稍候…')
- a=sc.unpack_save(old['Retail','data001Slot.bin'],sid)
- assert u(a,28)==3 and u(a,12)==h('_Data')
+ print('正在读取正式版角色，可能需要几秒钟。请等待角色列表出现，不要重复按回车。',flush=True)
+ try:
+  a=sc.unpack_save(source,sid)
+  if u(a,28)!=3 or u(a,12)!=h('_Data'):raise ValueError()
+ except Exception as exc:
+  raise ValueError('无法读取正式版角色。请核对 Steam 账号、文件版本及完整性，使用 data001Slot.bin。') from exc
  i=36;choices=[]
  for j in range(3):
   i,n,d=slot(a,i,118)
   if n:choices.append((f'正式版 {j+1} 号角色  {n}',d))
- x=choose('选择来源',choices)
+ x=choose('选择来源',choices,character=True)
  choices=[]
- for j in (2,3,4):
-  filename=f'SS4_data00{j}Slot.bin'
-  if ('Beta',filename) not in old:continue
+ slots=[f'SS4_data00{j}Slot.bin' for j in (2,3,4) if ('Beta',f'SS4_data00{j}Slot.bin') in old]
+ for index,filename in enumerate(slots,1):
+  print(f'正在读取 Beta 角色存档（{index}/{len(slots)}），请稍候，无需按回车。',flush=True)
   p=sc.unpack_save(old['Beta',filename],sid)
   if u(p,4)!=211:raise ValueError('不兼容的 Beta 存档')
   if not u(p,24):continue
   end,n,d=slot(p,4,211)
   if n:choices.append((f'{filename}  {n}',(filename,p,end,d)))
- n,b,end,y=choose('选择接收装备和道具的 Beta 角色',choices)
- print('正在合并副本并回读验证…')
+ n,b,end,y=choose('选择接收装备和道具的 Beta 角色',choices,character=True)
+ print('正在合并副本并回读验证，请等待预览结果，不要按回车。',flush=True)
  raw,stats,rec,sk=merge(a,x,b,y,sid,end)
  print('新增装备',len(rec),'件，跳过相同装备',sk['duplicate'],'件，无法匹配',sk['gear'],'件')
  for k,title in [('_BoxItem','道具'),('_AccessoryBox','装饰品')]:
@@ -436,17 +493,21 @@ def run(user,action,backups):
   if sk[k+'_repeat']:print('正式版',title,'重复记录',sk[k+'_repeat'],'条，同编号按最高数量合并，不累加。')
  if sk['full']:print('可用槽位不足，跳过',sk['full'],'条记录。')
  if raw is None:print('无需更新。');return
+ print('联机提示：有玩家反馈移植后出现“未到开放时间”，完全退出并重启游戏后可以进入。原因尚未确认。若仍无法进入或加入任务后掉线，建议先备份当前进度，再用选项 2 恢复合并前的 Beta 角色存档。')
  print('写入目标',beta/n,'\n重复物品取较高数量。Beta 游戏内兼容性未验证。')
- if input('输入 APPLY 写入，直接回车取消 > ').strip()=='APPLY':replace_files(ret,beta,old,{('Beta',n):raw},save,'合并前')
+ if input('输入 APPLY 写入，直接回车取消 > ').strip()=='APPLY':
+  if external and external_bytes(checked_path(external))!=source:raise RuntimeError('来源存档已变化，请重新预览。')
+  replace_files(ret,beta,old,{('Beta',n):raw},save,'合并前')
  else:print('已取消，存档未改动。')
 def main():
- print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.3.1')
+ print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.4.1')
  global proxy
  proxy=ask_proxy()
  print('请先退出游戏并等待 Steam 云同步完成。')
  closed()
- action=input('1 预览合并    2 回档    3 立即备份    回车退出 > ').strip()
- if action not in ('1','2','3'):return
+ print('1 自动查找并预览合并    2 回档    3 立即备份')
+ action=input('4 导入本地或 Steam 云存档文件（无需安装正式版）    回车退出 > ').strip()
+ if action not in ('1','2','3','4'):return
  try:steam=Path(winreg.QueryValueEx(winreg.OpenKey(winreg.HKEY_CURRENT_USER,r'Software\Valve\Steam'),'SteamPath')[0])
  except OSError:steam=Path(r'C:\Program Files (x86)\Steam')
  if not (steam/'userdata').is_dir():steam=Path(input('请输入 Steam 安装目录 > ').strip().strip('"'))
@@ -456,7 +517,7 @@ def main():
   if not user.is_dir() or not user.name.isascii() or not user.name.isdigit():continue
   ret=user/'2246340/remote/win64_save'
   beta=user/'3065170/remote/win64_save'
-  if action=='1' and not ((ret/'data001Slot.bin').is_file() and beta.is_dir()):continue
+  if action in ('1','4') and not any((beta/f'SS4_data00{j}Slot.bin').is_file() for j in (2,3,4)):continue
   if action=='2' and not any((backups/user.name).glob('*/info.json')):continue
   if action=='3' and not (ret.is_dir() or beta.is_dir()):continue
   users.append((user.name,user))

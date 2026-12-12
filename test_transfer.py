@@ -132,3 +132,46 @@ class BackupTests(unittest.TestCase):
         for user_input,expected in [('', ''),('localhost:7777','http://localhost:7777')]:
             with patch('builtins.input',return_value=user_input):
                 self.assertEqual(app.ask_proxy(),expected)
+
+    def test_cloud_link_and_chinese_folder(self):
+        p = self.home / '下载 测试' / 'win64_save_data001Slot (1).bin'
+        p.parent.mkdir(parents=True)
+        data = b'DSSS'+bytes(24)+(8).to_bytes(8,'little')+bytes(4)
+        p.write_bytes(data)
+        with patch.object(os,'startfile') as launch, patch('builtins.input',side_effect=['C',f'"{p.parent}"']):
+            self.assertEqual(app.ask_source(),(p,data))
+            launch.assert_called_once_with(app.CLOUD)
+        self.assertEqual(app.source_file(f'"{p}"'),p)
+
+    def test_ambiguous_folder_and_bad_file(self):
+        self.assertEqual(app.source_file(str(self.user/'2246340')),self.r)
+        (self.retail/'data001Slot (1).bin').write_bytes(b'DSSS')
+        with self.assertRaises(ValueError): app.source_file(str(self.retail))
+        with self.assertRaises(ValueError): app.source_file(str(self.a))
+        with self.assertRaises(ValueError): app.external_bytes(self.r)
+
+    def test_no_retail_cancel(self):
+        self.r.unlink()
+        self.menu('1','')
+        self.menu('4','')
+        self.assertFalse(self.r.exists())
+        self.assertFalse(self.home.exists())
+
+    def test_bad_account_no_write(self):
+        self.r.unlink()
+        with patch.object(app,'ask_source',return_value=(self.r,b'bad')), patch.object(app,'load_core') as mod:
+            mod.return_value.unpack_save.side_effect=ValueError()
+            with self.assertRaisesRegex(ValueError,'账号'):
+                app.run(self.user,'4',self.home)
+        self.assertEqual(self.a.read_bytes(),self.old['Beta',self.a.name])
+        self.assertFalse(self.r.exists())
+        self.assertFalse(self.home.exists())
+
+    def test_character_extra_enter(self):
+        with patch('builtins.input',side_effect=['', '  ', '', '2']):
+            self.assertEqual(app.choose('roles',[('A',1),('B',2)],character=True),2)
+
+    def test_character_quit_and_default_menu(self):
+        for role,keys in [(True,['','q']),(False,[''])]:
+            with patch('builtins.input',side_effect=keys),self.assertRaises(SystemExit):
+                app.choose('menu',[('A',1)],character=role)
