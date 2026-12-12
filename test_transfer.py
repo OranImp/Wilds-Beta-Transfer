@@ -23,6 +23,37 @@ class SourceTests(unittest.TestCase):
             app.source_counts([(1,6,0),(1,10000,1)],0,'箱')
 
 
+class UpgradeTests(unittest.TestCase):
+    def setUp(self):
+        # Synthetic mission with a nonzero field offset and unrelated bits set.
+        self.data = bytearray(268)
+        struct.pack_into('<10I', self.data, 24, 0x71379cfa, 17, 2, 0x1ca59446,
+                         0x861ab707, 0xffffffff, 8, 4, 47, 0)
+        struct.pack_into('<4I', self.data, 252, 0xb8190ec9, 7, 4, 1504)
+        self.data[64:252] = bytes([0x91])*188
+
+    def read_flags(self):
+        with patch.object(app, 'h', side_effect=lambda name: name), patch.object(
+                app, 'sub', return_value={'_MissionClearFlag': (24,268,17)}):
+            return app.upgrade_flags(bytes(self.data), {})
+
+    def test_only_missing_missions_change(self):
+        for a,b in ((0,0),(32,0),(0,2),(32,2)):
+            self.data[66],self.data[73] = 0x91|a,0x91|b
+            expected = self.data[24:]
+            expected[42],expected[49] = 0xb1,0x93
+            start,flags,missing = self.read_flags()
+            self.assertEqual((start,flags),(24,expected))
+            self.assertEqual(missing, ([] if a else ['002170']) + ([] if b else ['010115']))
+
+    def test_incompatible_layout_stops(self):
+        for offset in (44,48,52,264):
+            self.data[offset] ^= 1
+            with self.assertRaises(ValueError):
+                self.read_flags()
+            self.data[offset] ^= 1
+
+
 class WearTests(unittest.TestCase):
     def setUp(self):
         self.source = (1, 2, 3, 4, 5, 6, 7, 0, 3, -1, -1, -1, -1, -1, -1)
@@ -66,50 +97,6 @@ class WearTests(unittest.TestCase):
             self.assertEqual(app.worn_indices(data, {}), (24, self.source))
             with self.assertRaises(ValueError):
                 app.worn_indices(data[:16]+struct.pack('<I', 14)+data[20:], {})
-
-
-class ArmorTests(unittest.TestCase):
-    def setUp(self):
-        self.data = bytearray(struct.pack('<6I', 0, 0xffffffff, 8, 4, 47, 0))
-        self.data.extend(bytes(188))
-        self.data.extend(struct.pack('<4I', 0, 7, 4, 1504))
-        self.data[26] = 0x91
-        self.data[33] = 0xdc
-        fields = {'_Value': (0, 212, 0xffffffff), '_MaxElement': (212, 228, 7)}
-        mission = {'_MissionClearFlag': (0, 228, 17)}
-        self.enterContext(patch.object(app, 'h', side_effect=lambda name: name))
-        self.enterContext(patch.object(app, 'sub', side_effect=lambda buf,role,key:
-            {'_Mission': mission, '_MissionClearFlag': fields}[key]))
-
-    def test_missing_flags_only_and_repeat(self):
-        before = bytes(self.data)
-        changes = app.armor_changes(self.data, {})
-        self.assertEqual(changes, {'002170': (26, 32), '010115': (33, 2)})
-        self.assertEqual(before, self.data)
-        for pos, mask in changes.values():
-            self.data[pos] |= mask
-        self.assertEqual(self.data[26], 0xb1)
-        self.assertEqual(self.data[33], 0xde)
-        self.assertFalse(app.armor_changes(self.data, {}))
-
-    def test_partial_progress(self):
-        self.data[26] |= 32
-        self.assertEqual(app.armor_changes(self.data, {}), {'010115': (33, 2)})
-        self.data[26] &= ~32
-        self.data[33] |= 2
-        self.assertEqual(app.armor_changes(self.data, {}), {'002170': (26, 32)})
-
-    def test_missing_beta_flag(self):
-        self.data[33] &= ~8
-        with self.assertRaisesRegex(ValueError, '011125'):
-            app.armor_changes(self.data, {})
-
-    def test_reject_unknown_layout(self):
-        for offset in (8, 12, 16, 20, 220, 224):
-            invalid = self.data.copy()
-            invalid[offset] ^= 1
-            with self.subTest(offset=offset), self.assertRaises(ValueError):
-                app.armor_changes(invalid, {})
 
 
 class BackupTests(unittest.TestCase):
