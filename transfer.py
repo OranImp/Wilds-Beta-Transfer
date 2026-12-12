@@ -84,6 +84,15 @@ def eq(buf,d):
  assert pos==e
  return out
 
+def source_counts(rows,empty,title):
+ counts={};repeats=0
+ for k,n,_ in rows:
+  if k==empty or n==0:continue
+  if not 0<n<=9999:raise ValueError(f'正式版{title}编号 {k} 数量异常 ({n})，已停止。')
+  if k in counts:repeats+=1
+  counts[k]=max(n,counts.get(k,0))
+ return counts,repeats
+
 def merge(a,x,b,y,sid,eb):
  ra=eq(a,x);rb=eq(b,y)
  assert len(ra)==2400 and len(rb)==10000
@@ -104,11 +113,10 @@ def merge(a,x,b,y,sid,eb):
   if len(old)!=sum(k!=empty for k,n,o in dst):raise ValueError('目标箱有重复编号，已停止。')
   free=iter([o for k,n,o in dst if k==empty and n==0])
   updated={k:n for k,(n,o) in old.items()}
-  seen=set();newcount=0;increased=0
-  for k,n,_ in src:
-   if k==empty or n==0:continue
-   assert 0<n<=9999 and k not in seen,(k,n)
-   seen.add(k)
+  seen,repeats=source_counts(src,empty,'道具箱' if box=='_BoxItem' else '装饰品箱')
+  skips[box+'_repeat']=repeats
+  newcount=0;increased=0
+  for k,n in seen.items():
    if k not in (items if box=='_BoxItem' else access):skips[box]+=1;continue
    if k in old:
     oldnum,o=old[k]
@@ -425,13 +433,14 @@ def run(user,action,backups):
  print('新增装备',len(rec),'件，跳过相同装备',sk['duplicate'],'件，无法匹配',sk['gear'],'件')
  for k,title in [('_BoxItem','道具'),('_AccessoryBox','装饰品')]:
   print(title,'新增',stats[k][2],'种，数量提高',stats[k][3],'种，跳过',sk[k],'种')
+  if sk[k+'_repeat']:print('正式版',title,'重复记录',sk[k+'_repeat'],'条，同编号按最高数量合并，不累加。')
  if sk['full']:print('可用槽位不足，跳过',sk['full'],'条记录。')
  if raw is None:print('无需更新。');return
  print('写入目标',beta/n,'\n重复物品取较高数量。Beta 游戏内兼容性未验证。')
  if input('输入 APPLY 写入，直接回车取消 > ').strip()=='APPLY':replace_files(ret,beta,old,{('Beta',n):raw},save,'合并前')
  else:print('已取消，存档未改动。')
 def main():
- print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.3')
+ print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.3.1')
  global proxy
  proxy=ask_proxy()
  print('请先退出游戏并等待 Steam 云同步完成。')

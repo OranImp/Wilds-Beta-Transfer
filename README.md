@@ -2,7 +2,7 @@
 
 将 Steam 正式版《怪物猎人：荒野》的猎人装备、装饰品和道具箱内容合并到同一 Steam 账号下的 Ascendance Beta 角色。适用于 Windows x64。
 
-**[下载 v0.3 便携版](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.3/Wilds-Beta-Transfer-0.3-Win64.zip)** · [版本说明与校验值](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.3)
+**[下载 v0.3.1 便携版](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.3.1/Wilds-Beta-Transfer-0.3.1-Win64.zip)** · [版本说明与校验值](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.3.1)
 
 > 实验性工具。已在本地存档副本上测试合并、重复运行和回退。尚未确认游戏内穿戴与联机兼容性。请自行保留独立备份，遵守游戏和测试规则。
 
@@ -25,7 +25,7 @@
 ## 合并范围
 
 - 装备只写入空位。武器、防具、护石和猎虫按属性及镶嵌组合去重，无法匹配的编号会跳过。
-- 道具箱和装饰品按两边较高的数量合并。保留 Beta 当前穿戴、随身袋、角色身份、外观与任务进度。
+- 道具箱和装饰品按两边较高的数量合并。v0.3.1 起，正式版道具箱或装饰品箱出现重复编号时，同编号只取最高数量，不累加。若 Beta 目标箱出现重复编号，仍会停止写入。保留 Beta 当前穿戴、随身袋、角色身份、外观与任务进度。
 - 正式版存档只读。仅替换选中的 Beta 角色文件，工具不修改游戏主包，也不会上传存档。
 
 ## 备份和回档

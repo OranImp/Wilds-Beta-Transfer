@@ -10,6 +10,18 @@ from io import StringIO
 import transfer as app
 
 
+class SourceTests(unittest.TestCase):
+    def test_repeated_id(self):
+        for empty in (0, 0xffffffff):
+            for nums in ((4,6),(6,4),(6,6)):
+                rows = [(empty,1,0),(1,0,1),(1,nums[0],2),(1,nums[1],3)]
+                self.assertEqual(app.source_counts(rows,empty,'箱'),({1:6},1))
+
+    def test_invalid_repeat_stops(self):
+        with self.assertRaisesRegex(ValueError,'数量异常'):
+            app.source_counts([(1,6,0),(1,10000,1)],0,'箱')
+
+
 class BackupTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
