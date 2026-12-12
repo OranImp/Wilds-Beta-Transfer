@@ -54,6 +54,51 @@ class UpgradeTests(unittest.TestCase):
             self.data[offset] ^= 1
 
 
+class WearTests(unittest.TestCase):
+    def setUp(self):
+        self.source = (1, 2, 3, 4, 5, 6, 7, 0, 3, -1, -1, -1, -1, -1, -1)
+        self.rows = [(0, 13, 3, 90, 0, {}), (1, 13, 3, 90, 0, {})]
+        self.rows += [(part+2, 1, 42, part, 0, {}) for part in range(5)]
+        self.rows.append((7, 21, 192, 1, 0, {}))
+        self.mapping = {index: 20 + index for index in range(8)}
+
+    def test_reordered_matching_and_beta_tail(self):
+        plan = app.plan_worn(self.source, self.rows, self.mapping)
+        self.assertEqual(plan, (21, 22, 23, 24, 25, 26, 27, 20))
+        self.assertEqual(len(plan), 8)
+
+    def test_empty_optional_parts(self):
+        source = (1,) + (-1,) * 14
+        self.assertEqual(app.plan_worn(source, self.rows, self.mapping), (21,) + (-1,) * 7)
+
+    def test_skip_or_collision_aborts(self):
+        for value in (None, 21, 4999, -1):
+            mapping = self.mapping.copy()
+            if value is None:
+                del mapping[7]
+            else:
+                mapping[7] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                app.plan_worn(self.source, self.rows, mapping)
+
+    def test_unknown_weapon_or_wrong_part(self):
+        for index, category, kind in [(0, 13, 10), (1, 21, 192), (7, 45, 1)]:
+            rows = self.rows.copy()
+            rows[index] = (index, category, kind, 0, 0, {})
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                app.plan_worn(self.source, rows, self.mapping)
+        with self.assertRaises(ValueError):
+            app.plan_worn((1, 3, 2) + self.source[3:], self.rows, self.mapping)
+
+    def test_index_shape(self):
+        data = struct.pack('<6I15i', 0, 0xffffffff, 7, 4, 15, 0, *self.source)
+        with patch.object(app, 'h', side_effect=lambda name: name), \
+             patch.object(app, 'sub', return_value={'Index': (0, len(data), 0xffffffff)}):
+            self.assertEqual(app.worn_indices(data, {}), (24, self.source))
+            with self.assertRaises(ValueError):
+                app.worn_indices(data[:16]+struct.pack('<I', 14)+data[20:], {})
+
+
 class BackupTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
