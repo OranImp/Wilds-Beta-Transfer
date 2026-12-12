@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.bin
+*.pak
+*.dmp
+*.zip
+runtime/
+mhwilds_core.py
+Backups/
+*.tmp
