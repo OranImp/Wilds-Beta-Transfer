@@ -1,0 +1,122 @@
+"""Run with python -m unittest -v on Windows. No real saves or network required."""
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from contextlib import redirect_stdout
+from io import StringIO
+import transfer as app
+
+
+class BackupTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.user = root / '123'
+        self.home = root / 'backups'
+        self.retail = self.user / '2246340/remote/win64_save'
+        self.beta = self.user / '3065170/remote/win64_save'
+        self.r = self.retail / 'data001Slot.bin'
+        self.a = self.beta / 'SS4_data002Slot.bin'
+        self.b = self.beta / 'SS4_data003Slot.bin'
+        self.save = self.home / '123' / 'test'
+        for f in (self.r, self.a, self.b):
+            f.parent.mkdir(exist_ok=True, parents=True)
+            f.write_bytes(b'DSSS' + f.name.encode())
+        self.old = app.snapshot(self.retail, self.beta)
+        self.enterContext(patch.object(app, 'closed'))
+        self.enterContext(redirect_stdout(StringIO()))
+
+    def menu(self, action, *inputs):
+        with patch('builtins.input', side_effect=inputs), patch.object(app, 'load_core', side_effect=AssertionError):
+            app.run(self.user, action, self.home)
+
+    def test_beta_single_and_undo(self):
+        self.menu('3')
+        self.a.write_bytes(b'DSSSnew')
+        self.b.write_bytes(b'DSSSother')
+        self.menu('2', '1', '3', 'RESTORE')
+        self.assertEqual(self.a.read_bytes(), self.old['Beta', self.a.name])
+        self.assertEqual(self.b.read_bytes(), b'DSSSother')
+        self.menu('2', '1', '3', 'RESTORE')
+        self.assertEqual(self.a.read_bytes(), b'DSSSnew')
+
+    def test_restore_version_preserves_extra(self):
+        self.menu('3')
+        self.a.unlink()
+        self.b.write_bytes(b'DSSSnew')
+        extra = self.beta / 'SS4_data004Slot.bin'
+        extra.write_bytes(b'DSSSextra')
+        self.menu('2', '1', '2', 'RESTORE')
+        self.assertEqual(extra.read_bytes(), b'DSSSextra')
+        for key, value in self.old.items():
+            self.assertEqual(app.snapshot(self.retail, self.beta)[key], value)
+
+    def test_retail_only_and_cancel(self):
+        self.a.unlink()
+        self.b.unlink()
+        self.menu('3')
+        self.r.write_bytes(b'DSSSnew')
+        self.menu('2', '1', '1', '')
+        self.assertEqual(self.r.read_bytes(), b'DSSSnew')
+        self.menu('2', '1', '1', 'RESTORE')
+        self.assertEqual(self.r.read_bytes(), self.old['Retail', self.r.name])
+
+    def test_hash_failure(self):
+        self.menu('3')
+        next(self.home.rglob(self.a.name)).write_bytes(b'DSSSbad')
+        with self.assertRaises(ValueError):
+            self.menu('2', '1', '2')
+        self.assertEqual(app.snapshot(self.retail, self.beta), self.old)
+
+    def test_legacy(self):
+        self.save.mkdir(parents=True)
+        (self.save/'Beta').mkdir()
+        raw = self.a.read_bytes()
+        (self.save/'Beta'/self.a.name).write_bytes(raw)
+        (self.save/'info.json').write_text(json.dumps(
+            dict(target=self.a.name, hashes={'Beta/'+self.a.name:app.digest(raw)})))
+        self.a.write_bytes(b'DSSSnew')
+        self.menu('2', '1', '1', 'RESTORE')
+        self.assertEqual(self.a.read_bytes(), raw)
+
+    def test_reject_wrong_account_and_bad_name(self):
+        app.backup_files(self.save,self.old,'手动')
+        manifest = self.save/'info.json'
+        meta = app.metadata(self.save)
+        for bad in [dict(meta,account='456'),dict(meta,hashes={'Beta/../outside.bin':'0'*64})]:
+            manifest.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                app.metadata(self.save)
+
+    def test_race(self):
+        self.a.write_bytes(b'DSSSother')
+        with self.assertRaises(RuntimeError):
+            app.replace_files(self.retail,self.beta,self.old,{('Beta',self.a.name):b'DSSSnew'},self.save,'合并前')
+        self.assertEqual(self.a.read_bytes(),b'DSSSother')
+
+    def test_second_write_failure(self):
+        replace = os.replace
+        def fail(src, dest):
+            if dest == self.b:
+                raise PermissionError('locked')
+            replace(src,dest)
+        with patch.object(os,'replace',side_effect=fail), self.assertRaises(PermissionError):
+            app.replace_files(self.retail,self.beta,self.old,
+                {('Beta',p.name): b'DSSSnew' for p in (self.a,self.b)},self.save,'回档前')
+        self.assertEqual(app.snapshot(self.retail,self.beta),self.old)
+        self.assertFalse(list(self.beta.glob('*.tmp')))
+
+    def test_running_game(self):
+        app.closed.side_effect = RuntimeError('running')
+        with self.assertRaises(RuntimeError):
+            self.menu('3')
+        self.assertFalse(self.home.exists())
+
+    def test_proxy(self):
+        for user_input,expected in [('', ''),('localhost:7777','http://localhost:7777')]:
+            with patch('builtins.input',return_value=user_input):
+                self.assertEqual(app.ask_proxy(),expected)

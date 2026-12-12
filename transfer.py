@@ -1,5 +1,5 @@
 from pathlib import Path
-import json,struct,os,sys,subprocess,hashlib,shutil,datetime,types,tempfile,winreg
+import re,json,struct,os,sys,subprocess,hashlib,datetime,types,tempfile,winreg
 from collections import Counter
 from functools import lru_cache
 base=Path(__file__).resolve().parent
@@ -101,6 +101,7 @@ def merge(a,x,b,y,sid,eb):
  for box,empty in [('_BoxItem',0),('_AccessoryBox',4294967295)]:
   src=part(a,x,box);dst=part(b,y,box)
   old={k:(n,o) for k,n,o in dst if k!=empty}
+  if len(old)!=sum(k!=empty for k,n,o in dst):raise ValueError('目标箱有重复编号，已停止。')
   free=iter([o for k,n,o in dst if k==empty and n==0])
   updated={k:n for k,(n,o) in old.items()}
   seen=set();newcount=0;increased=0
@@ -114,7 +115,9 @@ def merge(a,x,b,y,sid,eb):
     if n<=oldnum:continue
     increased+=1
    else:
-    o=next(free);newcount+=1
+    o=next(free,None)
+    if o is None:skips['full']+=1;continue
+    newcount+=1
     put(o+20,struct.pack('<I',k))
    put(o+36,struct.pack('<H',n));updated[k]=n
    if box=='_BoxItem':
@@ -148,16 +151,20 @@ def merge(a,x,b,y,sid,eb):
   sig=signature(a,m)
   if stock[sig]:
    stock[sig]-=1;skips['duplicate']+=1;continue
-  dest,*_,mm=next(free)
+  template=None
+  if cat in [0,1,13,37]:
+   template=next((r[-1] for r in rb if r[1]==cat and (cat!=13 or r[2]==v)),None)
+   if template is None:skips['gear']+=1;continue
+  row=next(free,None)
+  if row is None:skips['full']+=1;continue
+  dest,*_,mm=row
   for k in basic:
    s,n=field(b,mm,k);value=val(a,m,k)
    assert len(value)==n or k in ['EquipmentAccessoryIdArray','BowgunCustomizeId'] and len(value)<n
    put(s,value)
   serial+=1
   put(field(b,mm,'EntryNum')[0],struct.pack('<I',serial))
-  if cat in [0,1,13,37]:
-   template=next((r[-1] for r in rb if r[1]==cat and (cat!=13 or r[2]==v)),None)
-   if template is None:raise ValueError('缺少 Beta 装备模板')
+  if template is not None:
    put(field(b,mm,'EquipmentGemIndex')[0],val(b,template,'EquipmentGemIndex'))
   records.append((ii,dest,cat))
 
@@ -199,33 +206,186 @@ def closed():
  exe=Path(os.environ['SystemRoot'])/'System32/tasklist.exe'
  found=subprocess.check_output([str(exe),'/FI','IMAGENAME eq MonsterHunterWilds.exe','/FO','CSV','/NH'])
  if b'monsterhunterwilds.exe' in found.lower():raise RuntimeError('请先彻底退出游戏。')
+VERSIONS={'Retail':'正式版','Beta':'Beta'}
+def checked_path(p):
+ for part in (p,*p.parents):
+  if part.is_symlink() or getattr(part,'is_junction',lambda:False)():
+   raise ValueError('路径包含链接或联接，请使用实际存档目录。')
+ return p
+
+def valid_name(k,n):
+ pattern={'Retail':r'data(?:00-1|[0-9]{3}Slot)\.bin','Beta':r'SS4_data(?:00-1|[0-9]{3}Slot)\.bin'}
+ return k in pattern and re.fullmatch(pattern[k],n) is not None
+
 def snapshot(ret,beta):
- return {(k,p.name):p.read_bytes() for k,d in [('Retail',ret),('Beta',beta)] for p in d.glob('*.bin')}
-def apply(ret,beta,target,raw,old,backup):
+ files={}
+ for k,d in [('Retail',ret),('Beta',beta)]:
+  checked_path(d)
+  if not d.exists():continue
+  for p in d.iterdir():
+   if valid_name(k,p.name):
+    files[k,p.name]=checked_path(p).read_bytes()
+ return files
+
+def digest(data):
+ return hashlib.sha256(data).hexdigest()
+
+def check_live(ret,beta,expected):
  closed()
- assert target.parent==beta and not target.is_symlink() and old==snapshot(ret,beta)
- backup.mkdir(parents=True,exist_ok=False)
- for (k,n),v in old.items():
-  f=backup/k/n;f.parent.mkdir(exist_ok=True);f.write_bytes(v)
-  assert f.read_bytes()==v
- (backup/'info.json').write_text(json.dumps(dict(target=target.name,hashes={k+'/'+n:hashlib.sha256(v).hexdigest() for (k,n),v in old.items()})),encoding='utf8')
- print('备份已核对',backup)
- def atomic(data,prior):
-  with tempfile.NamedTemporaryFile(dir=beta,delete=False) as tmp:
-   tmp.write(data);tmp.flush();os.fsync(tmp.fileno())
-  t=Path(tmp.name)
-  try:
-   assert t.read_bytes()==data
-   closed()
-   assert snapshot(ret,beta)==prior
-   os.replace(t,target)
-  finally:t.unlink(missing_ok=True)
- atomic(raw,old)
- expected=old.copy();expected['Beta',target.name]=raw
  if snapshot(ret,beta)!=expected:
-  if target.read_bytes()==raw:atomic(old['Beta',target.name],snapshot(ret,beta))
-  raise RuntimeError('回读异常，请检查备份。')
- print('已写入并回读核对',target.name)
+  raise RuntimeError('存档在操作期间发生变化，请等待云同步结束后重新操作。')
+
+def backup_files(folder,files,reason):
+ checked_path(folder)
+ if not files:raise ValueError('没有可备份的存档。')
+ folder.mkdir(parents=True,exist_ok=False)
+ hashes={}
+ for (k,n),data in sorted(files.items()):
+  if not valid_name(k,n):raise ValueError('存档文件名异常。')
+  f=folder/k/n
+  f.parent.mkdir(exist_ok=True)
+  write_new(f,data)
+  hashes[k+'/'+n]=digest(data)
+ info=dict(version=3,account=folder.parent.name,reason=reason,hashes=hashes)
+ # Publish the manifest only after every file has been checked.
+ tmp=folder/'info.tmp'
+ write_new(tmp,json.dumps(info,ensure_ascii=False,indent=2).encode('utf8'))
+ tmp.rename(folder/'info.json')
+ print('已备份并核对',len(files),'个文件',folder)
+
+def write_new(path,data):
+ with path.open('xb') as stream:
+  stream.write(data)
+  stream.flush()
+  os.fsync(stream.fileno())
+ if path.read_bytes()!=data:raise OSError('文件回读校验失败')
+
+def metadata(folder):
+ info=json.loads(checked_path(folder/'info.json').read_text(encoding='utf8'))
+ if 'version' in info:
+  if info['version']!=3 or info['account']!=folder.parent.name or info['reason'] not in ['手动','合并前','回档前']:
+   raise ValueError('备份版本或账号不匹配。')
+ else:
+  if info.get('target') not in ['SS4_data002Slot.bin','SS4_data003Slot.bin','SS4_data004Slot.bin']:
+   raise ValueError('无法识别的旧备份。')
+  info['reason']='旧版'
+ hashes=info['hashes']
+ if not isinstance(hashes,dict) or not hashes:raise ValueError('备份清单为空。')
+ for key,value in hashes.items():
+  k,sep,n=key.partition('/')
+  if not sep or not valid_name(k,n) or not re.fullmatch('[a-f0-9]{64}',value):
+   raise ValueError('备份清单异常。')
+ return info
+
+def load_files(folder,keys):
+ hashes=metadata(folder)['hashes']
+ out={}
+ for k,n in keys:
+  if not valid_name(k,n):raise ValueError('非法文件名。')
+  raw=checked_path(folder/k/n).read_bytes()
+  if digest(raw)!=hashes[k+'/'+n] or raw[:4]!=b'DSSS':
+   raise ValueError('备份损坏或格式异常：'+n)
+  out[k,n]=raw
+ return out
+
+def stage(path,data):
+ checked_path(path)
+ path.parent.mkdir(parents=True,exist_ok=True)
+ fd,tmp=tempfile.mkstemp(dir=path.parent,suffix='.tmp')
+ t=Path(tmp)
+ try:
+  with os.fdopen(fd,'wb') as file:
+   file.write(data)
+   file.flush()
+   os.fsync(file.fileno())
+  if t.read_bytes()!=data:raise OSError('临时文件校验失败。')
+  return t
+ except BaseException:
+  t.unlink(missing_ok=True)
+  raise
+
+def replace_files(ret,beta,old,updates,save,reason):
+ check_live(ret,beta,old)
+ dirs={'Retail':ret,'Beta':beta}
+ if any(not valid_name(k,n) for k,n in updates):raise ValueError('目标文件异常。')
+ changed={key:value for key,value in updates.items() if old.get(key)!=value}
+ if not changed:
+  print('当前存档已与备份相同，无需写入。')
+  return
+ if old:backup_files(save,old,reason)
+ else:print('当前账号没有存档，只会补回缺少的文件。')
+ expected=old.copy()
+ staged={};done=[]
+ try:
+  for (k,n),data in changed.items():
+   staged[k,n]=stage(dirs[k]/n,data)
+  for (k,n),t in staged.items():
+   check_live(ret,beta,expected)
+   target=checked_path(dirs[k]/n)
+   os.replace(t,target)
+   done.append((k,n))
+   expected[k,n]=changed[k,n]
+  if snapshot(ret,beta)!=expected:raise OSError('写入后回读不一致。')
+ except BaseException as exc:
+  failures=[]
+  for k,n in reversed(done):
+   try:
+    closed()
+    target=checked_path(dirs[k]/n)
+    if target.read_bytes()!=changed[k,n]:raise RuntimeError('外部修改')
+    if (k,n) in old:
+     tmp=stage(target,old[k,n])
+     try:os.replace(tmp,target)
+     finally:tmp.unlink(missing_ok=True)
+     if target.read_bytes()!=old[k,n]:raise OSError('还原校验失败')
+    else:target.unlink()
+   except Exception:failures.append(n)
+  if failures:raise RuntimeError(f'以下文件未自动还原 {failures}，请关闭游戏并检查备份 {save}') from exc
+  raise
+ finally:
+  for t in staged.values():t.unlink(missing_ok=True)
+ print('写入及回读核对成功',', '.join(n for k,n in changed))
+
+def manage(action,home,save,ret,beta,old):
+ if action=='3':
+  if not old:raise ValueError('未找到可备份的存档。')
+  check_live(ret,beta,old)
+  backup_files(save,old,'手动')
+  check_live(ret,beta,old)
+  return
+ options=[]
+ for p in sorted(checked_path(home).glob('*/info.json'),reverse=True):
+  try:
+   info=metadata(p.parent)
+   names=list(info['hashes'])
+   counts='  '.join(f'{v} {sum(n.startswith(k+"/") for n in names)} 个' for k,v in VERSIONS.items())
+   options.append((f'{p.parent.name}  {info["reason"]}  {counts}',p.parent))
+  except (OSError,ValueError,KeyError,TypeError,AttributeError):
+   print('已跳过异常备份',p.parent.name)
+ if not options:raise ValueError('该账号没有可用备份。')
+ folder=choose('选择回档时间  '+str(home),options)
+ info=metadata(folder)
+ keys=[tuple(key.split('/')) for key in sorted(info['hashes'])]
+ choices=[]
+ for k,v in VERSIONS.items():
+  version=[pair for pair in keys if pair[0]==k]
+  if not version:continue
+  if len(version)>1:choices.append((v+' · 该版本备份中的全部文件',version))
+  for pair in version:
+   label='系统数据' if '00-1' in pair[1] else ('正式版角色集合' if k=='Retail' else '角色文件')
+   choices.append((v+' · '+pair[1]+'  '+label,[pair]))
+ selected=choose('选择回档范围，其他文件不变',choices)
+ updates=load_files(folder,selected)
+ for key,data in updates.items():
+  print(VERSIONS[key[0]],key[1],('补回' if key not in old else '相同' if old[key]==data else '覆盖'))
+ if all(old.get(k)==v for k,v in updates.items()):
+  print('当前存档与所选备份相同。');return
+ print('将先备份当前文件。回档会撤销对应文件自备份以来的进度。')
+ if selected[0][0]=='Retail':print('注意：正式版一个角色集合文件可能包含多个角色。')
+ if input('输入 RESTORE 确认回档，回车取消 > ').strip()=='RESTORE':
+  replace_files(ret,beta,old,updates,save,'回档前')
+ else:print('已取消，未写入存档。')
+
 def slot(p,i,count):
  if u(p,i)!=count or u(p,i+4)!=0xd32f821c:raise ValueError('角色版本不兼容，已停止。')
  end,d=obj(p,i)
@@ -239,16 +399,8 @@ def run(user,action,backups):
  old=snapshot(ret,beta)
  home=backups/user.name
  save=home/datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')
- if action=='2':
-  folder=choose('选择要恢复的备份',[(p.parent.name,p.parent) for p in sorted(home.glob('*/info.json'),reverse=True)])
-  info=json.loads((folder/'info.json').read_text(encoding='utf8'))
-  n=info['target']
-  assert ('Beta',n) in old and n in ['SS4_data00'+str(j)+'Slot.bin' for j in (2,3,4)]
-  raw=(folder/'Beta'/n).read_bytes()
-  assert hashlib.sha256(raw).hexdigest()==info['hashes']['Beta/'+n]
-  print('仅回退',n,'，当前版本也会先备份。')
-  if input('输入 RESTORE 确认 > ').strip()=='RESTORE':apply(ret,beta,beta/n,raw,old,save)
-  return
+ if action in ('2','3'):
+  return manage(action,home,save,ret,beta,old)
  sc=load_core()
  print('正在读取正式版角色，请稍候…')
  a=sc.unpack_save(old['Retail','data001Slot.bin'],sid)
@@ -273,24 +425,35 @@ def run(user,action,backups):
  print('新增装备',len(rec),'件，跳过相同装备',sk['duplicate'],'件，无法匹配',sk['gear'],'件')
  for k,title in [('_BoxItem','道具'),('_AccessoryBox','装饰品')]:
   print(title,'新增',stats[k][2],'种，数量提高',stats[k][3],'种，跳过',sk[k],'种')
+ if sk['full']:print('可用槽位不足，跳过',sk['full'],'条记录。')
  if raw is None:print('无需更新。');return
  print('写入目标',beta/n,'\n重复物品取较高数量。Beta 游戏内兼容性未验证。')
- if input('输入 APPLY 写入，直接回车取消 > ').strip()=='APPLY':apply(ret,beta,beta/n,raw,old,save)
+ if input('输入 APPLY 写入，直接回车取消 > ').strip()=='APPLY':replace_files(ret,beta,old,{('Beta',n):raw},save,'合并前')
  else:print('已取消，存档未改动。')
 def main():
- print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.2')
+ print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.3')
  global proxy
  proxy=ask_proxy()
  print('请先退出游戏并等待 Steam 云同步完成。')
  closed()
- action=input('1 预览合并    2 从备份回退    回车退出 > ').strip()
- if action not in ('1','2'):return
+ action=input('1 预览合并    2 回档    3 立即备份    回车退出 > ').strip()
+ if action not in ('1','2','3'):return
  try:steam=Path(winreg.QueryValueEx(winreg.OpenKey(winreg.HKEY_CURRENT_USER,r'Software\Valve\Steam'),'SteamPath')[0])
  except OSError:steam=Path(r'C:\Program Files (x86)\Steam')
  if not (steam/'userdata').is_dir():steam=Path(input('请输入 Steam 安装目录 > ').strip().strip('"'))
- users=[(u.name,u) for u in (steam/'userdata').glob('*') if u.name.isdigit() and (u/'3065170/remote/win64_save').is_dir() and (action=='2' or (u/'2246340/remote/win64_save/data001Slot.bin').is_file())]
+ backups=Path(os.environ['LOCALAPPDATA'])/'WildsBetaTransfer'/'Backups'
+ users=[]
+ for user in sorted((steam/'userdata').glob('*')):
+  if not user.is_dir() or not user.name.isascii() or not user.name.isdigit():continue
+  ret=user/'2246340/remote/win64_save'
+  beta=user/'3065170/remote/win64_save'
+  if action=='1' and not ((ret/'data001Slot.bin').is_file() and beta.is_dir()):continue
+  if action=='2' and not any((backups/user.name).glob('*/info.json')):continue
+  if action=='3' and not (ret.is_dir() or beta.is_dir()):continue
+  users.append((user.name,user))
+ if not users:raise ValueError('没有找到可回档的账号，请检查备份目录。' if action=='2' else '未找到所需 Steam 存档，请先创建角色并保存。')
  user=choose('选择 Steam 本机用户',users)
- run(user,action,Path(os.environ['LOCALAPPDATA'])/'WildsBetaTransfer'/'Backups')
+ run(user,action,backups)
 if __name__=='__main__':
  try:main()
  except (KeyboardInterrupt,EOFError):print('已取消')
