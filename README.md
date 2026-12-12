@@ -2,9 +2,15 @@
 
 将 Steam 正式版《怪物猎人：荒野》的猎人装备、装饰品和道具箱内容合并到同一 Steam 账号下的 Ascendance Beta 角色。适用于 Windows x64。
 
-**[下载 v0.5 便携版](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.5/Wilds-Beta-Transfer-0.5-Win64.zip)** · [版本说明与校验值](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.5)
+**[下载 v0.5.1 便携版](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.5.1/Wilds-Beta-Transfer-0.5.1-Win64.zip)** · [版本说明与校验值](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.5.1)
 
 > 实验性工具。已在本地存档副本上测试合并、重复运行和回退。PR 作者已在单套配装上验证穿戴和强化效果，其他配装与联机兼容性仍需验证。请自行保留独立备份，遵守游戏和测试规则。
+
+## v0.5.1 操虫棍猎虫索引与装备箱崩溃修复
+
+- **操虫棍猎虫引用重映射与原位修复**：迁移操虫棍时自动将绑定的猎虫索引（`FreeVal3`）重映射到 Beta 装备箱中的有效猎虫槽位；若之前用旧版合并导致操虫棍引用了错误槽位，重新合并一次即可自动原位修复（提示“已自动修复 N 把现有 Beta 操虫棍的异常猎虫索引”）。
+- **防止 `EquipmentGemIndex` 模板污染**：优先挑选未镶嵌晶石的同类型装备模板，无干净模板时回退到 Beta 默认值，避免误复制已镶嵌晶石。
+- **内置自动备份提示**：每次输入 `APPLY` 写入前都会自动保存“合并前”备份到 `%LOCALAPPDATA%\WildsBetaTransfer\Backups`，无需提前手动选 `3`；若出现异常，直接选 `2` 回档，并在 Steam 弹出云存档冲突时选择**上传本地存档**。
 
 ## v0.5 内置存档编解码（完全离线）
 
@@ -55,7 +61,7 @@
 ## 快速使用
 
 1. 准备正式版存档并在本机保存 Beta 角色，退出游戏，等待 Steam 云同步完成。
-2. 下载 v0.5 Win64 压缩包，完整解压到可写目录，双击 **Start.cmd**。GitHub 自动生成的 Source code 包不含 Python 运行环境。
+2. 下载 v0.5.1 Win64 压缩包，完整解压到可写目录，双击 **Start.cmd**。GitHub 自动生成的 Source code 包不含 Python 运行环境。
 3. 选择操作模式：**3** 立即备份，**2** 回档，**1** 自动查找并预览合并，**4** 导入本地或云存档文件（无需安装正式版）。工具已内置存档编解码，无需联网下载组件，也无需设置代理。
 4. 合并时选本机 Steam 用户，分别选择正式版来源角色和 Beta 目标角色。回车保留 Beta 当前穿戴，输入 **WEAR** 则同时穿戴来源角色的装备。两种方式都会合并库存并补齐强化标记。预览后输入 **APPLY** 写入，直接回车取消。
 
@@ -69,7 +75,7 @@
 
 ## 备份和回档
 
-选择 **3** 可独立备份。合并写入和回档前也会自动备份当前找到的两个版本的存档，并逐个核对。备份保存在 `%LOCALAPPDATA%\WildsBetaTransfer\Backups`，按本机 Steam 用户和时间区分。请勿公开分享备份。
+选择 **3** 可独立备份。**每次在合并预览输入 `APPLY` 写入或回档前，工具都会自动保存“合并前”/“回档前”备份**，无需提前手动选 **3**。备份保存在 `%LOCALAPPDATA%\WildsBetaTransfer\Backups`，按本机 Steam 用户和时间区分。如回档后 Steam 提示云存档冲突，请选择**上传本地存档**以防止云端旧档覆盖。请勿公开分享备份。
 
 选择 **2** → 选择用户和时间 → 选择一个版本的全部备份文件或单个文件 → 核对“覆盖、补回、相同”提示 → 输入 **RESTORE**。支持 v0.2 工具生成的备份。备份中没有的文件不会被删除。若当前已无存档，工具只能补回文件，无法备份不存在的内容。
 

@@ -321,3 +321,36 @@ class CodecTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, 'DSSS'):
             save_codec.unpack_save(b'BAD!' + packed[4:], sid)
+
+
+class GlaiveAndGemTests(unittest.TestCase):
+    def test_remap_kinsect_prefers_migrated_then_default(self):
+        ra = [
+            (0, 13, 10, 0, 0, {}),
+            (1, 37, 0, 0, 0, {}),
+            (2, 37, 10, 0, 0, {}),
+        ]
+        destinations = {1: 45}
+        self.assertEqual(app.remap_kinsect(1, ra, destinations, 0), 45)
+        self.assertEqual(app.remap_kinsect(2, ra, destinations, 0), 0)
+        self.assertEqual(app.remap_kinsect(999, ra, destinations, 0), 0)
+        self.assertEqual(app.remap_kinsect(-1, ra, destinations, 0), 0)
+        self.assertIsNone(app.remap_kinsect(2, ra, destinations, None))
+
+    def test_clean_gem_index_skips_socketed_template(self):
+        socketed = struct.pack('<15h', 5, *([-1] * 12), 0, 0)
+        clean_gs = struct.pack('<15h', *([-1] * 13), 0, 0)
+        clean_other = b'\x00' * 30
+        rb = [
+            (0, 13, 0, 0, 0, {'gems': socketed}),
+            (1, 13, 0, 1, 0, {'gems': clean_gs}),
+            (2, 13, 3, 0, 0, {'gems': socketed}),
+        ]
+        read_val = lambda m, k: m['gems']
+        self.assertEqual(app.clean_gem_index(13, 0, rb, read_val), clean_gs)
+        # No clean template for cat=13, wtype=3 -> fallback to zero bytes
+        self.assertEqual(app.clean_gem_index(13, 3, rb, read_val), clean_other)
+        # No template for armor cat=0 -> fallback to -1*13 + 0*2
+        self.assertEqual(app.clean_gem_index(0, 10, rb, read_val), clean_gs)
+        # No template for kinsect cat=37 -> fallback to zero bytes
+        self.assertEqual(app.clean_gem_index(37, 0, rb, read_val), clean_other)

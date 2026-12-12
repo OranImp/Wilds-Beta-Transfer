@@ -117,6 +117,20 @@ def plan_worn(source,rows,destinations):
   planned.append(target)
  return tuple(planned)
 
+def clean_gem_index(cat,weapon,rb_rows,read_val):
+ for *_,m in (r for r in rb_rows if r[1]==cat and (cat!=13 or r[2]==weapon)):
+  gems=read_val(m,'EquipmentGemIndex')
+  if len(gems)==30 and all(g<=0 for g in struct.unpack('<15h',gems)):
+   return gems
+ if cat in (0,1) or (cat==13 and weapon==0):
+  return struct.pack('<15h',*([-1]*13+[0,0]))
+ return b'\x00'*30
+
+def remap_kinsect(src_fv3,ra,destinations,default_kinsect):
+ if 0<=src_fv3<len(ra) and ra[src_fv3][1]==37 and src_fv3 in destinations:
+  return destinations[src_fv3]
+ return default_kinsect
+
 def merge(a,x,b,y,sid,eb,wear=False):
  ra=eq(a,x);rb=eq(b,y)
  assert len(ra)==2400 and len(rb)==10000
@@ -178,23 +192,31 @@ def merge(a,x,b,y,sid,eb,wear=False):
  serial=max(entry(m) for *_,m in rb)
  free=iter([row for row in rb if row[1]==141 and entry(row[-1])==0 and row[0]<4999])
  def signature(buf,m):
-  return tuple(bytes(val(buf,m,k)[:{'BowgunCustomizeId':8,'EquipmentAccessoryIdArray':6}.get(k)]) for k in basic)
+  glaive=val(buf,m,'Category_Gender')[0]==13 and int.from_bytes(val(buf,m,'FreeVal0'),'little')==10
+  return tuple(b'' if glaive and k=='FreeVal3' else bytes(val(buf,m,k)[:{'BowgunCustomizeId':8,'EquipmentAccessoryIdArray':6}.get(k)]) for k in basic)
  stock=defaultdict(deque)
  for index,cat,_,_,_,fields in rb:
   if cat!=141:stock[signature(b,fields)].append(index)
- destinations={}
- for ii,cat,v,w,z,m in ra:
-  if cat==141:continue
+ destinations={};glaive_targets={};repaired={}
+ beta_kinsect=next((r[0] for r in rb if r[1]==37),None)
+ ordered=[row for row in ra if row[1]==37]+[row for row in ra if row[1] not in (141,37)]
+ default_kinsect=beta_kinsect
+ phase_other=False
+ for ii,cat,v,w,z,m in ordered:
+  if cat!=37 and not phase_other:
+   phase_other=True
+   default_kinsect=beta_kinsect if beta_kinsect is not None else next((dest for _,dest,c in records if c==37),None)
   if (cat,v,w) not in gear or any(dec!=-1 and dec not in access for dec in struct.unpack('<3h',val(a,m,'EquipmentAccessoryIdArray'))):
    skips['gear']+=1;continue
   sig=signature(a,m)
   if stock.get(sig):
    destinations[ii]=stock[sig].popleft()
    skips['duplicate']+=1;continue
-  template=None
-  if cat in [0,1,13,37]:
-   template=next((r[-1] for r in rb if r[1]==cat and (cat!=13 or r[2]==v)),None)
-   if template is None:skips['gear']+=1;continue
+  target_kinsect=None
+  if cat==13 and v==10:
+   src_fv3=int.from_bytes(val(a,m,'FreeVal3'),'little',signed=True)
+   target_kinsect=remap_kinsect(src_fv3,ra,destinations,default_kinsect)
+   if target_kinsect is None:skips['gear']+=1;continue
   row=next(free,None)
   if row is None:skips['full']+=1;continue
   dest,*_,mm=row
@@ -202,12 +224,29 @@ def merge(a,x,b,y,sid,eb,wear=False):
    s,n=field(b,mm,k);value=val(a,m,k)
    assert len(value)==n or k in ['EquipmentAccessoryIdArray','BowgunCustomizeId'] and len(value)<n
    put(s,value)
+  if target_kinsect is not None:
+   put(field(b,mm,'FreeVal3')[0],struct.pack('<i',target_kinsect))
+   glaive_targets[dest]=target_kinsect
   serial+=1
   put(field(b,mm,'EntryNum')[0],struct.pack('<I',serial))
-  if template is not None:
-   put(field(b,mm,'EquipmentGemIndex')[0],val(b,template,'EquipmentGemIndex'))
+  if cat in (0,1,13,37):
+   gem_s,gem_n=field(b,mm,'EquipmentGemIndex')
+   gems=clean_gem_index(cat,v,rb,lambda rm,k:val(b,rm,k))
+   assert len(gems)==gem_n
+   put(gem_s,gems)
   destinations[ii]=dest
   records.append((ii,dest,cat))
+
+ if default_kinsect is None:
+  default_kinsect=beta_kinsect if beta_kinsect is not None else next((dest for _,dest,c in records if c==37),None)
+ for ii,cat,v,w,z,m in rb:
+  if cat==13 and v==10:
+   cur_fv3=int.from_bytes(val(b,m,'FreeVal3'),'little',signed=True)
+   if not (0<=cur_fv3<len(rb) and rb[cur_fv3][1]==37):
+    if default_kinsect is None:raise ValueError('Beta 装备箱缺少猎虫，无法修复操虫棍索引。')
+    put(field(b,m,'FreeVal3')[0],struct.pack('<i',default_kinsect))
+    repaired[ii]=default_kinsect
+    skips['repaired_glaives']+=1
 
  if wear:
   _,source_indices=worn_indices(a,x)
@@ -243,10 +282,22 @@ def merge(a,x,b,y,sid,eb,wear=False):
   for j,cat,v,w,z,m in rc:
    if j not in modified:
     s=min(i[0] for i in m.values());e=max(i[1] for i in m.values())
-    assert p[s:e]==b[s:e]
+    if j in repaired:
+     fs,fn=field(p,m,'FreeVal3')
+     assert fn==4 and int.from_bytes(p[fs:fs+fn],'little',signed=True)==repaired[j]
+     assert p[s:fs]==b[s:fs] and p[fs+fn:e]==b[fs+fn:e]
+    else:
+     assert p[s:e]==b[s:e]
    else:
     src=ra[modified[j]][-1]
-    for k in basic:assert val(p,m,k).startswith(val(a,src,k))
+    for k in basic:
+     if j in glaive_targets and k=='FreeVal3':
+      assert int.from_bytes(val(p,m,k),'little',signed=True)==glaive_targets[j]
+     else:
+      assert val(p,m,k).startswith(val(a,src,k))
+   if cat==13 and v==10:
+    fv3=int.from_bytes(val(p,m,'FreeVal3'),'little',signed=True)
+    assert 0<=fv3<len(rc) and rc[fv3][1]==37
   assert sum(row[1]!=141 for row in rc)==sum(row[1]!=141 for row in rb)+len(modified)
 
  if q==b:return None,stats,records,skips,missing
@@ -541,6 +592,7 @@ def run(user,action,backups):
  print('正在合并副本并回读验证，请等待预览结果，不要按回车。',flush=True)
  raw,stats,rec,sk,missing=merge(a,x,b,y,sid,end,wear=choice=='WEAR')
  print('将补齐装备强化任务完成标记：'+'、'.join(missing) if missing else '装备强化任务完成标记 002170、010115 均已开启。')
+ if sk['repaired_glaives']:print(f"已自动修复 {sk['repaired_glaives']} 把现有 Beta 操虫棍的异常猎虫索引。")
  print('新增装备',len(rec),'件，跳过相同装备',sk['duplicate'],'件，无法匹配',sk['gear'],'件')
  for k,title in [('_BoxItem','道具'),('_AccessoryBox','装饰品')]:
   print(title,'新增',stats[k][2],'种，数量提高',stats[k][3],'种，跳过',sk[k],'种')
@@ -554,7 +606,7 @@ def run(user,action,backups):
   replace_files(ret,beta,old,{('Beta',n):raw},save,'合并前')
  else:print('已取消，存档未改动。')
 def main():
- print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.5')
+ print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.5.1')
  print('请先退出游戏并等待 Steam 云同步完成。')
  closed()
  print('1 自动查找并预览合并    2 回档    3 立即备份')
