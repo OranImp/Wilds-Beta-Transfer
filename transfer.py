@@ -1,6 +1,6 @@
 from pathlib import Path
 import re,json,struct,os,sys,subprocess,hashlib,datetime,types,tempfile,winreg
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from functools import lru_cache
 base=Path(__file__).resolve().parent
 if not __debug__: raise RuntimeError('需要开启数据校验')
@@ -93,7 +93,61 @@ def source_counts(rows,empty,title):
   counts[k]=max(n,counts.get(k,0))
  return counts,repeats
 
-def merge(a,x,b,y,sid,eb):
+def worn_indices(buf,role):
+ equip=sub(buf,role,'_Equip')
+ start,end,kind=sub(buf,equip,'_EquipIndex')[h('Index')]
+ if (kind!=0xffffffff or struct.unpack_from('<4I',buf,start+8)!=(7,4,15,0)
+     or end-start!=24+15*4):
+  raise ValueError('当前装备索引结构不兼容。')
+ return start+24,struct.unpack_from('<15i',buf,start+24)
+
+def plan_worn(source,rows,destinations):
+ if source[0]<0:
+  raise ValueError('来源角色没有主武器。')
+ planned=[]
+ for part,index in enumerate(source[:8]):
+  if index==-1:
+   planned.append(-1)
+   continue
+  if not 0<=index<len(rows) or index not in destinations:
+   raise ValueError(f'第 {part+1} 个穿戴部位无法完整迁移，已取消。可选择仅合并库存。')
+  _,cat,weapon,piece,_,_=rows[index]
+  if part in (0,7):
+   if cat==13 and weapon==10:
+    raise ValueError('暂不支持直接穿戴操虫棍，请仅合并库存并自行选择猎虫。')
+   valid=cat==13
+  elif part==6:
+   valid=cat==21
+  else:
+   valid=cat in (0,1) and piece==part-1
+  target=destinations[index]
+  if not valid or not 0<=target<4999 or target in planned:
+   raise ValueError('穿戴部位或目标装备索引异常，已取消。')
+  planned.append(target)
+ return tuple(planned)
+
+def armor_changes(buf,role):
+ mission=sub(buf,role,'_Mission')
+ flags=sub(buf,mission,'_MissionClearFlag')
+ start,end,kind=flags[h('_Value')]
+ limit,stop,limit_type=flags[h('_MaxElement')]
+ if (mission[h('_MissionClearFlag')][2]!=17 or kind!=0xffffffff
+     or end-start!=24+47*4 or struct.unpack_from('<4I',buf,start+8)!=(8,4,47,0)
+     or limit_type!=7 or stop-limit!=16 or struct.unpack_from('<2I',buf,limit+8)!=(4,1504)):
+  raise ValueError('Beta 任务完成标记结构不兼容。')
+ def bit(index):
+  return start+24+index//8,1<<(index%8)
+ pos,mask=bit(75)
+ if not buf[pos]&mask:
+  raise ValueError('未找到 Beta 预置的 011125，已停止。可关闭防具解锁后重试。')
+ changes={}
+ for name,index in [('002170',21),('010115',73)]:
+  pos,mask=bit(index)
+  if not buf[pos]&mask:changes[name]=(pos,mask)
+ return changes
+
+def merge(a,x,b,y,sid,eb,wear=False,unlock_armor=False):
+ changes=armor_changes(b,y) if unlock_armor else {}
  ra=eq(a,x);rb=eq(b,y)
  assert len(ra)==2400 and len(rb)==10000
  skips=Counter()
@@ -151,14 +205,18 @@ def merge(a,x,b,y,sid,eb):
  free=iter([row for row in rb if row[1]==141 and entry(row[-1])==0 and row[0]<4999])
  def signature(buf,m):
   return tuple(bytes(val(buf,m,k)[:{'BowgunCustomizeId':8,'EquipmentAccessoryIdArray':6}.get(k)]) for k in basic)
- stock=Counter(signature(b,m) for _,cat,_,_,_,m in rb if cat!=141)
+ stock=defaultdict(deque)
+ for index,cat,_,_,_,fields in rb:
+  if cat!=141:stock[signature(b,fields)].append(index)
+ destinations={}
  for ii,cat,v,w,z,m in ra:
   if cat==141:continue
   if (cat,v,w) not in gear or any(dec!=-1 and dec not in access for dec in struct.unpack('<3h',val(a,m,'EquipmentAccessoryIdArray'))):
    skips['gear']+=1;continue
   sig=signature(a,m)
-  if stock[sig]:
-   stock[sig]-=1;skips['duplicate']+=1;continue
+  if stock.get(sig):
+   destinations[ii]=stock[sig].popleft()
+   skips['duplicate']+=1;continue
   template=None
   if cat in [0,1,13,37]:
    template=next((r[-1] for r in rb if r[1]==cat and (cat!=13 or r[2]==v)),None)
@@ -174,21 +232,48 @@ def merge(a,x,b,y,sid,eb):
   put(field(b,mm,'EntryNum')[0],struct.pack('<I',serial))
   if template is not None:
    put(field(b,mm,'EquipmentGemIndex')[0],val(b,template,'EquipmentGemIndex'))
+  destinations[ii]=dest
   records.append((ii,dest,cat))
+
+ if wear:
+  _,source_indices=worn_indices(a,x)
+  index_offset,original=worn_indices(b,y)
+  planned=plan_worn(source_indices,ra,destinations)
+  put(index_offset,struct.pack('<8i',*planned))
+  print('将同步主副武器、五件防具和护石，保留 Beta 增幅装备和预设。')
+ if unlock_armor:
+  print('防具强化上限需补齐的任务完成标记', '、'.join(changes) or '无')
+  for pos,mask in changes.values():
+   put(pos,bytes([b[pos]|mask]))
 
  def verify(raw):
   p= sc.unpack_save(raw,sid)
   assert p==q and len(p)==len(b)
+  if wear:
+   assert worn_indices(p,y)==(index_offset,planned+original[8:])
+  if unlock_armor:
+   assert not armor_changes(p,y)
   assert obj(p,4)==(eb,y)
   assert p[eb:]==b[eb:]
   for k,(s,e,t) in y.items():
-   if k not in [h('_Equip'),h('_Item')]:assert p[s:e]==b[s:e]
+   if k==h('_Mission') and changes:
+    expected=bytearray(b[s:e])
+    for pos,mask in changes.values():
+     assert s<=pos<e
+     expected[pos-s]|=mask
+    assert p[s:e]==expected
+   elif k not in [h('_Equip'),h('_Item')]:assert p[s:e]==b[s:e]
   for k,changed in [('_Equip',['_EquipBox','_AccessoryBox']),('_Item',['_BoxItem','_ItemFoundFlag'])]:
    a1=sub(b,y,k);a2=sub(p,y,k)
    assert a1==a2
    for code,(s,e,t) in a1.items():
-    if code not in map(h,changed):assert p[s:e]==b[s:e]
+    if wear and k=='_Equip' and code==h('_EquipIndex'):
+     assert p[s:index_offset]==b[s:index_offset] and p[index_offset+32:e]==b[index_offset+32:e]
+    elif code not in map(h,changed):assert p[s:e]==b[s:e]
   rc=eq(p,y);modified={j:i for i,j,cat in records}
+  if wear:
+   for src,dst in zip(source_indices,planned):
+    if dst!=-1:assert signature(a,ra[src][-1])==signature(p,rc[dst][-1])
   for j,cat,v,w,z,m in rc:
    if j not in modified:
     s=min(i[0] for i in m.values());e=max(i[1] for i in m.values())
@@ -485,8 +570,14 @@ def run(user,action,backups):
   end,n,d=slot(p,4,211)
   if n:choices.append((f'{filename}  {n}',(filename,p,end,d)))
  n,b,end,y=choose('选择接收装备和道具的 Beta 角色',choices,character=True)
+ print('WEAR 同步当前穿戴（含空位），保留增幅装备。')
+ print('ARMOR 恢复 R7、R8 防具强化上限，补齐剧情标记 002170、010115，可能影响剧情和对话。不会增加强化点数。')
+ choice=input('回车仅合并库存，或输入 WEAR、ARMOR、WEAR+ARMOR > ').strip().upper()
+ if choice not in ('','WEAR','ARMOR','WEAR+ARMOR'):
+  print('未选择有效模式，已取消。')
+  return
  print('正在合并副本并回读验证，请等待预览结果，不要按回车。',flush=True)
- raw,stats,rec,sk=merge(a,x,b,y,sid,end)
+ raw,stats,rec,sk=merge(a,x,b,y,sid,end,wear='WEAR' in choice,unlock_armor='ARMOR' in choice)
  print('新增装备',len(rec),'件，跳过相同装备',sk['duplicate'],'件，无法匹配',sk['gear'],'件')
  for k,title in [('_BoxItem','道具'),('_AccessoryBox','装饰品')]:
   print(title,'新增',stats[k][2],'种，数量提高',stats[k][3],'种，跳过',sk[k],'种')

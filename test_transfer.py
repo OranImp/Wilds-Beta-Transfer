@@ -1,6 +1,7 @@
 """Run with python -m unittest -v on Windows. No real saves or network required."""
 import json
 import os
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,6 +21,95 @@ class SourceTests(unittest.TestCase):
     def test_invalid_repeat_stops(self):
         with self.assertRaisesRegex(ValueError,'数量异常'):
             app.source_counts([(1,6,0),(1,10000,1)],0,'箱')
+
+
+class WearTests(unittest.TestCase):
+    def setUp(self):
+        self.source = (1, 2, 3, 4, 5, 6, 7, 0, 3, -1, -1, -1, -1, -1, -1)
+        self.rows = [(0, 13, 3, 90, 0, {}), (1, 13, 3, 90, 0, {})]
+        self.rows += [(part+2, 1, 42, part, 0, {}) for part in range(5)]
+        self.rows.append((7, 21, 192, 1, 0, {}))
+        self.mapping = {index: 20 + index for index in range(8)}
+
+    def test_reordered_matching_and_beta_tail(self):
+        plan = app.plan_worn(self.source, self.rows, self.mapping)
+        self.assertEqual(plan, (21, 22, 23, 24, 25, 26, 27, 20))
+        self.assertEqual(len(plan), 8)
+
+    def test_empty_optional_parts(self):
+        source = (1,) + (-1,) * 14
+        self.assertEqual(app.plan_worn(source, self.rows, self.mapping), (21,) + (-1,) * 7)
+
+    def test_skip_or_collision_aborts(self):
+        for value in (None, 21, 4999, -1):
+            mapping = self.mapping.copy()
+            if value is None:
+                del mapping[7]
+            else:
+                mapping[7] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                app.plan_worn(self.source, self.rows, mapping)
+
+    def test_unknown_weapon_or_wrong_part(self):
+        for index, category, kind in [(0, 13, 10), (1, 21, 192), (7, 45, 1)]:
+            rows = self.rows.copy()
+            rows[index] = (index, category, kind, 0, 0, {})
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                app.plan_worn(self.source, rows, self.mapping)
+        with self.assertRaises(ValueError):
+            app.plan_worn((1, 3, 2) + self.source[3:], self.rows, self.mapping)
+
+    def test_index_shape(self):
+        data = struct.pack('<6I15i', 0, 0xffffffff, 7, 4, 15, 0, *self.source)
+        with patch.object(app, 'h', side_effect=lambda name: name), \
+             patch.object(app, 'sub', return_value={'Index': (0, len(data), 0xffffffff)}):
+            self.assertEqual(app.worn_indices(data, {}), (24, self.source))
+            with self.assertRaises(ValueError):
+                app.worn_indices(data[:16]+struct.pack('<I', 14)+data[20:], {})
+
+
+class ArmorTests(unittest.TestCase):
+    def setUp(self):
+        self.data = bytearray(struct.pack('<6I', 0, 0xffffffff, 8, 4, 47, 0))
+        self.data.extend(bytes(188))
+        self.data.extend(struct.pack('<4I', 0, 7, 4, 1504))
+        self.data[26] = 0x91
+        self.data[33] = 0xdc
+        fields = {'_Value': (0, 212, 0xffffffff), '_MaxElement': (212, 228, 7)}
+        mission = {'_MissionClearFlag': (0, 228, 17)}
+        self.enterContext(patch.object(app, 'h', side_effect=lambda name: name))
+        self.enterContext(patch.object(app, 'sub', side_effect=lambda buf,role,key:
+            {'_Mission': mission, '_MissionClearFlag': fields}[key]))
+
+    def test_missing_flags_only_and_repeat(self):
+        before = bytes(self.data)
+        changes = app.armor_changes(self.data, {})
+        self.assertEqual(changes, {'002170': (26, 32), '010115': (33, 2)})
+        self.assertEqual(before, self.data)
+        for pos, mask in changes.values():
+            self.data[pos] |= mask
+        self.assertEqual(self.data[26], 0xb1)
+        self.assertEqual(self.data[33], 0xde)
+        self.assertFalse(app.armor_changes(self.data, {}))
+
+    def test_partial_progress(self):
+        self.data[26] |= 32
+        self.assertEqual(app.armor_changes(self.data, {}), {'010115': (33, 2)})
+        self.data[26] &= ~32
+        self.data[33] |= 2
+        self.assertEqual(app.armor_changes(self.data, {}), {'002170': (26, 32)})
+
+    def test_missing_beta_flag(self):
+        self.data[33] &= ~8
+        with self.assertRaisesRegex(ValueError, '011125'):
+            app.armor_changes(self.data, {})
+
+    def test_reject_unknown_layout(self):
+        for offset in (8, 12, 16, 20, 220, 224):
+            invalid = self.data.copy()
+            invalid[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                app.armor_changes(invalid, {})
 
 
 class BackupTests(unittest.TestCase):
