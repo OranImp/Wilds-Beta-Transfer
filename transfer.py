@@ -1,44 +1,14 @@
+# Wilds Beta Transfer - GNU GPL-3.0 (see LICENSE)
 from pathlib import Path
-import re,json,struct,os,sys,subprocess,hashlib,datetime,types,tempfile,winreg
+import re,json,struct,os,sys,subprocess,hashlib,datetime,tempfile,winreg
 from collections import Counter, defaultdict, deque
 from functools import lru_cache
 base=Path(__file__).resolve().parent
+if str(base) not in sys.path:sys.path.insert(0,str(base))
+import save_codec as sc
 if not __debug__: raise RuntimeError('需要开启数据校验')
 items,access,gear=json.loads((base/'ids.json').read_text())
 gear=set(map(tuple,gear))
-proxy=''
-def ask_proxy():
- from urllib.parse import urlsplit
- print('仅下载缺少的组件时会联网。代理地址只用于本次运行，不会保存。')
- while True:
-  raw=input('是否使用代理？直接回车默认直连，或输入代理地址（如 http://127.0.0.1:8080） > ').strip()
-  if not raw:return ''
-  try:
-   address=raw if '://' in raw else 'http://'+raw
-   p=urlsplit(address)
-   if p.scheme in ('http','https','socks5','socks5h') and p.hostname and p.port and p.username is None and p.path in ('','/') and not p.query and not p.fragment and not any(x.isspace() for x in address):
-    return address
-  except ValueError:pass
-  print('请输入主机和端口，支持 HTTP、HTTPS、SOCKS5、SOCKS5H。请勿填写账号密码。')
-def net_args():
- return ['--proxy',proxy,'--noproxy','' if proxy else '*']
-def load_core():
- path=base/'mhwilds_core.py'
- if not path.exists():
-  print('需要从 GitHub 获取 Suoline/wilds_hr 的存档组件。不会上传存档。')
-  print('本次下载使用自定义代理。' if proxy else '本次下载采用直连。')
-  if input('输入 Y 下载组件，其他键退出 > ').strip().upper()!='Y':raise SystemExit()
-  url='https://raw.githubusercontent.com/Suoline/wilds_hr/40b730f9cffcd082fe7a9d5d5d4dfd01c7800eed/mhwilds_core.py'
-  curl=Path(os.environ['SystemRoot'])/'System32/curl.exe'
-  r=subprocess.run([str(curl),'-q','-fsS',*net_args(),'--max-time','30','--ssl-revoke-best-effort',url],stdout=subprocess.PIPE)
-  if r.returncode:raise RuntimeError('下载失败。可重新启动更改代理选项，或按说明手动放入组件。')
-  data=r.stdout
- else:data=path.read_bytes()
- if hashlib.sha256(data).hexdigest()!='93bb7b7ed9b1ce14eaabbe765c5ea3c22a448ae13b11466327d2f4deacd29263':raise RuntimeError('组件校验失败，请按说明核对文件。')
- if not path.exists():path.write_bytes(data)
- module=types.ModuleType('savecore')
- exec(compile(data,'mhwilds_core.py','exec'),module.__dict__)
- return module
 def u(b,i):return struct.unpack_from('<I',b,i)[0]
 @lru_cache(None)
 def h(n):return sc.murmur3_32(n.encode())
@@ -528,7 +498,6 @@ def ask_source():
   except (ValueError,OSError) as exc:print(exc)
 
 def run(user,action,backups):
- global sc
  sid=int(user.name)+76561197960265728
  ret=user/'2246340/remote/win64_save';beta=user/'3065170/remote/win64_save'
  if action in ('1','4'):print('正在读取本地存档，请稍候。看到输入提示后再操作，无需重复按回车。',flush=True)
@@ -544,7 +513,6 @@ def run(user,action,backups):
   if not selected:return
   external,source=selected
   print('只读来源',external)
- sc=load_core()
  print('正在读取正式版角色，可能需要几秒钟。请等待角色列表出现，不要重复按回车。',flush=True)
  try:
   a=sc.unpack_save(source,sid)
@@ -586,9 +554,7 @@ def run(user,action,backups):
   replace_files(ret,beta,old,{('Beta',n):raw},save,'合并前')
  else:print('已取消，存档未改动。')
 def main():
- print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.4.3')
- global proxy
- proxy=ask_proxy()
+ print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.5')
  print('请先退出游戏并等待 Steam 云同步完成。')
  closed()
  print('1 自动查找并预览合并    2 回档    3 立即备份')

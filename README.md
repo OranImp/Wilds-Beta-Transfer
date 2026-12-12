@@ -2,9 +2,16 @@
 
 将 Steam 正式版《怪物猎人：荒野》的猎人装备、装饰品和道具箱内容合并到同一 Steam 账号下的 Ascendance Beta 角色。适用于 Windows x64。
 
-**[下载 v0.4.3 便携版](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.4.3/Wilds-Beta-Transfer-0.4.3-Win64.zip)** · [版本说明与校验值](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.4.3)
+**[下载 v0.5 便携版](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.5/Wilds-Beta-Transfer-0.5-Win64.zip)** · [版本说明与校验值](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.5)
 
 > 实验性工具。已在本地存档副本上测试合并、重复运行和回退。PR 作者已在单套配装上验证穿戴和强化效果，其他配装与联机兼容性仍需验证。请自行保留独立备份，遵守游戏和测试规则。
+
+## v0.5 内置存档编解码（完全离线）
+
+- **内置存档编解码模块**（[save_codec.py](save_codec.py)）：不再依赖外部组件或首次联网下载，解压后双击 `Start.cmd` 即可直接离线运行。
+- **启动不再询问代理**：移除联网下载和代理设置步骤。
+- **内置 OpenSSL 加速**：优先调用随附运行库自带的 `libcrypto-3.dll` 执行 AES-128-OFB 加解密，显著加快存档读取速度。
+- **开源协议切换为 GNU GPL-3.0**：详见 [LICENSE](LICENSE)。
 
 ## v0.4.3 可选同步当前穿戴
 
@@ -23,14 +30,14 @@
 
 合并时会为所选 Beta 角色补齐装备强化所需的任务完成标记 002170 和 010115。预览会列出缺失的标记。已用旧版转移的角色可再次选择 1 或 4，选回原来的来源和目标，在穿戴提示处直接回车，核对预览后输入 APPLY。即使没有新增装备也能补齐标记，无需先回档。再次合并仍会按原规则同步装备和物品，请留意预览中的数量变化。
 
-## 菜单
+## 菜单（全部离线运行）
 
-| 选项 | 用途 | 是否需要下载存档组件 |
-|---|---|---|
-| 1 自动查找并预览合并 | 把正式版的装备和物品加入 Beta 角色 | 首次需要 |
-| 2 回档 | 按账号、备份时间和版本选择单个文件或该版本的全部备份文件 | 不需要 |
-| 3 立即备份 | 备份选中账号下找到的正式版和 Beta 存档，只安装一个版本也可使用 | 不需要 |
-| 4 导入本地或云存档文件 | 从外部文件读取正式版角色 | 首次需要 |
+| 选项 | 用途 |
+|---|---|
+| 1 自动查找并预览合并 | 把正式版的装备和物品加入 Beta 角色 |
+| 2 回档 | 按账号、备份时间和版本选择单个文件或该版本的全部备份文件 |
+| 3 立即备份 | 备份选中账号下找到的正式版和 Beta 存档，只安装一个版本也可使用 |
+| 4 导入本地或云存档文件 | 从外部文件读取正式版角色 |
 
 ## v0.4.1 免安装正式版导入
 
@@ -40,7 +47,7 @@
 
 1. 选 4，选择 Beta 所属的 Steam 账号，拖入 data001Slot.bin 或所在文件夹并按回车。支持工具备份中的 Retail 文件夹和中文路径。
 2. 只有云存档时，在路径提示处输入 C 打开 Steam 官方网页，登录同一账号，下载 win64_save/data001Slot.bin，再拖入工具。网页地址 https://store.steampowered.com/account/remotestorageapp/?appid=2246340
-3. 工具不接收 Steam 密码或验证码。浏览器自行处理下载，工具的代理选项仅用于获取解析组件。云端没有角色文件时，请使用自己的本地备份。
+3. 工具不接收 Steam 密码或验证码。浏览器自行处理下载，工具本身不上传任何账号或存档数据。云端没有角色文件时，请使用自己的本地备份。
 4. 选 1 时优先读取 Steam 默认存档目录，找不到正式版文件会自动转到手动导入。外部文件只读，不放入 Steam 目录或回档列表，请自行保留。
 
 联机提示：有玩家反馈移植后出现“未到开放时间”，完全退出并重启游戏后可以进入。原因尚未确认。若仍无法进入或加入任务后掉线，建议先备份当前进度，再用选项 2 恢复合并前的 Beta 角色存档。
@@ -48,10 +55,9 @@
 ## 快速使用
 
 1. 准备正式版存档并在本机保存 Beta 角色，退出游戏，等待 Steam 云同步完成。
-2. 下载 v0.4.3 Win64 压缩包，完整解压到可写目录，双击 **Start.cmd**。GitHub 自动生成的 Source code 包不含 Python 运行环境。
-3. 启动时直接回车默认直连，也可输入代理地址。选择只在本次运行有效。
-4. 只想保存当前进度可选 **3**，选 Steam 用户后等待核对完成。要合并则选 **1** 或 **4**，再选 Steam 用户。第一次使用按提示输入 **Y** 下载存档解析组件，或按[使用说明](使用说明.txt)手动放入文件。组件通过 SHA-256 校验后可离线使用。
-5. 分别选择正式版来源角色和 Beta 目标角色。回车保留 Beta 当前穿戴，输入 **WEAR** 则同时穿戴来源角色的装备。两种方式都会合并库存并补齐强化标记。预览后输入 **APPLY** 写入，直接回车取消。
+2. 下载 v0.5 Win64 压缩包，完整解压到可写目录，双击 **Start.cmd**。GitHub 自动生成的 Source code 包不含 Python 运行环境。
+3. 选择操作模式：**3** 立即备份，**2** 回档，**1** 自动查找并预览合并，**4** 导入本地或云存档文件（无需安装正式版）。工具已内置存档编解码，无需联网下载组件，也无需设置代理。
+4. 合并时选本机 Steam 用户，分别选择正式版来源角色和 Beta 目标角色。回车保留 Beta 当前穿戴，输入 **WEAR** 则同时穿戴来源角色的装备。两种方式都会合并库存并补齐强化标记。预览后输入 **APPLY** 写入，直接回车取消。
 
 ## 合并范围
 
@@ -73,14 +79,14 @@
 
 ## 从源码运行
 
-在 Windows x64 的 Python 3.14 环境中运行 `python -X utf8 transfer.py`。请保留同目录下的 `ids.json`。如需使用 Start.cmd，将 [Python 3.14.7 嵌入版](https://www.python.org/ftp/python/3.14.7/python-3.14.7-embed-amd64.zip) 解压到 runtime 子目录。
+在 Windows x64 的 Python 3.14 环境中运行 `python -X utf8 transfer.py`。请保留同目录下的 `save_codec.py` 与 `ids.json`。如需使用 Start.cmd，将 [Python 3.14.7 嵌入版](https://www.python.org/ftp/python/3.14.7/python-3.14.7-embed-amd64.zip) 解压到 `runtime` 子目录（便携版已内置，普通用户无需单独下载）。
 
-运行 `python -m unittest -v` 可使用临时模拟存档执行离线测试。
+运行 `python -m unittest -v` 可执行离线单元测试。
 
 兼容表为本次 Beta 的静态编号快照，适配 Steam AppID 2246340 和 3065170 的已测试角色结构。其他版本可能不兼容。编号匹配也不能保证游戏开放了相应功能。
 
-## 致谢
+## 许可与致谢
 
-- [Suoline/wilds_hr](https://github.com/Suoline/wilds_hr/tree/40b730f9cffcd082fe7a9d5d5d4dfd01c7800eed) 提供单独获取的存档解析组件。
-- [kvasszn/ree-save-editor](https://github.com/kvasszn/ree-save-editor) 提供存档结构和枚举参考。
-- 便携版附带 Python 运行环境，许可见包内 runtime/LICENSE.txt。
+- 本项目采用 **GNU GPL-3.0** 协议开源，完整条款见 [LICENSE](LICENSE)。
+- [kvasszn/ree-save-editor](https://github.com/kvasszn/ree-save-editor)（GNU GPL-3.0）提供 RE Engine DSSS / Mandarin 存档格式、加密算法与结构枚举参考。
+- 便携版附带 Python 运行环境，许可见包内 `runtime/LICENSE.txt`。

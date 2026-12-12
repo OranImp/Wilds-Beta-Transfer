@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from contextlib import redirect_stdout
 from io import StringIO
+import save_codec
 import transfer as app
 
 
@@ -120,7 +121,7 @@ class BackupTests(unittest.TestCase):
         self.enterContext(redirect_stdout(StringIO()))
 
     def menu(self, action, *inputs):
-        with patch('builtins.input', side_effect=inputs), patch.object(app, 'load_core', side_effect=AssertionError):
+        with patch('builtins.input', side_effect=inputs):
             app.run(self.user, action, self.home)
 
     def test_beta_single_and_undo(self):
@@ -205,11 +206,6 @@ class BackupTests(unittest.TestCase):
             self.menu('3')
         self.assertFalse(self.home.exists())
 
-    def test_proxy(self):
-        for user_input,expected in [('', ''),('localhost:7777','http://localhost:7777')]:
-            with patch('builtins.input',return_value=user_input):
-                self.assertEqual(app.ask_proxy(),expected)
-
     def test_cloud_link_and_chinese_folder(self):
         p = self.home / '下载 测试' / 'win64_save_data001Slot (1).bin'
         p.parent.mkdir(parents=True)
@@ -236,8 +232,7 @@ class BackupTests(unittest.TestCase):
 
     def test_bad_account_no_write(self):
         self.r.unlink()
-        with patch.object(app,'ask_source',return_value=(self.r,b'bad')), patch.object(app,'load_core') as mod:
-            mod.return_value.unpack_save.side_effect=ValueError()
+        with patch.object(app,'ask_source',return_value=(self.r,b'bad')):
             with self.assertRaisesRegex(ValueError,'账号'):
                 app.run(self.user,'4',self.home)
         self.assertEqual(self.a.read_bytes(),self.old['Beta',self.a.name])
@@ -252,3 +247,77 @@ class BackupTests(unittest.TestCase):
         for role,keys in [(True,['','q']),(False,[''])]:
             with patch('builtins.input',side_effect=keys),self.assertRaises(SystemExit):
                 app.choose('menu',[('A',1)],character=role)
+
+
+class CodecTests(unittest.TestCase):
+    def test_murmur3_32_known_values(self):
+        self.assertEqual(save_codec.murmur3_32(b'', 0), 0)
+        self.assertEqual(save_codec.murmur3_32(b'', 0xFFFFFFFF), 0x81F16F39)
+        self.assertEqual(save_codec.murmur3_32(b'a', 0xFFFFFFFF), 0x2A684527)
+        self.assertEqual(save_codec.murmur3_32(b'hello', 0xFFFFFFFF), 0x237B85CB)
+        self.assertEqual(save_codec.murmur3_32(b'_Data', 0xFFFFFFFF), 0x695A3627)
+        self.assertEqual(save_codec.murmur3_32(b'_EquipBox', 0xFFFFFFFF), 0x9F7AAD2A)
+
+    def test_cityhash64_all_branches(self):
+        expected = {
+            0: 0x9AE16A3B2F90404F,
+            1: 0xDD2A3A8882F9C76A,
+            4: 0xCC1E778137AE6D69,
+            8: 0x7D507025ED4EECFD,
+            16: 0xD836480326A974D6,
+            17: 0x5CDED6CB65C9DAC6,
+            32: 0xA03300E1B2BE6DA7,
+            33: 0xB312B9836521BAF5,
+            64: 0x74DDC89FBE16253F,
+            65: 0x5709ECEF010A51E4,
+            128: 0xA9E79AD8F1C9F5A7,
+            1024: 0x38AED3306AF49BE7,
+        }
+        for n, want in expected.items():
+            buf = bytes((i * 37 + 11) & 0xFF for i in range(n))
+            with self.subTest(length=n):
+                self.assertEqual(save_codec.cityhash64(buf), want)
+
+    def test_aes128_ofb_nist_and_consistency(self):
+        # NIST SP 800-38A F.4.1
+        key = bytes.fromhex('2b7e151628aed2a6abf7158809cf4f3c')
+        iv = bytes.fromhex('000102030405060708090a0b0c0d0e0f')
+        pt = bytes.fromhex(
+            '6bc1bee22e409f96e93d7e117393172a'
+            'ae2d8a571e03ac9c9eb76fac45af8e51'
+            '30c81c46a35ce411e5fbc1191a0a52ef'
+            'f69f2445df4f9b17ad2b417be66c3710'
+        )
+        ct = bytes.fromhex(
+            '3b3fd92eb72dad20333449f8e83cfb4a'
+            '7789508d16918f03f53c52dac54ed825'
+            '9740051e9c5fecf64344f7a82260edcc'
+            '304c6528f659c77866a510d9c1d6ae5e'
+        )
+        self.assertEqual(save_codec.aes128_ofb(key, iv, pt), ct)
+        self.assertEqual(save_codec._aes128_ofb_pure(key, iv, pt), ct)
+        self.assertEqual(save_codec.aes128_ofb(key, iv, b''), b'')
+
+        sample = bytes((i * 73 + 19) & 0xFF for i in range(4099))
+        fast = save_codec.aes128_ofb(key, iv, sample)
+        pure = save_codec._aes128_ofb_pure(key, iv, sample)
+        self.assertEqual(fast, pure)
+        self.assertEqual(save_codec.aes128_ofb(key, iv, fast), sample)
+
+    def test_pack_unpack_roundtrip_and_errors(self):
+        sid = 76561197960265728 + 123456
+        plain = os.urandom(50000) if hasattr(os, 'urandom') else bytes(range(256)) * 200
+        packed = save_codec.pack_save(plain, sid)
+        self.assertEqual(packed[:4], b'DSSS')
+        self.assertEqual(save_codec.unpack_save(packed, sid), plain)
+
+        with self.assertRaises(save_codec.ChecksumError):
+            save_codec.unpack_save(packed, sid + 1)
+
+        tampered = bytearray(packed)
+        tampered[20] ^= 0xFF
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            save_codec.unpack_save(bytes(tampered), sid)
+
+        with self.assertRaisesRegex(ValueError, 'DSSS'):
+            save_codec.unpack_save(b'BAD!' + packed[4:], sid)
