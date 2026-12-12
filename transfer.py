@@ -93,6 +93,27 @@ def source_counts(rows,empty,title):
   counts[k]=max(n,counts.get(k,0))
  return counts,repeats
 
+# Ascendance Beta app.MissionIDList.ID, indexed from bit zero.
+UPGRADE_MISSIONS={'002170':21,'010115':73}
+
+def upgrade_flags(b,y):
+ mission=sub(b,y,'_Mission')
+ s,e,t=mission[h('_MissionClearFlag')]
+ # Two fields: 47 uint32 words followed by the logical bit count.
+ if (t!=17 or e-s!=244 or
+     struct.unpack_from('<8I',b,s+8)!=(2,0x1ca59446,0x861ab707,0xffffffff,8,4,47,0) or
+     struct.unpack_from('<4I',b,e-16)!=(0xb8190ec9,7,4,1504)):
+  raise ValueError('Beta 任务完成标记结构不兼容，已停止。')
+ flags=bytearray(b[s:e])
+ missing=[]
+ for code,bit in UPGRADE_MISSIONS.items():
+  pos=40+bit//8
+  mask=1<<(bit%8)
+  if not flags[pos]&mask:
+   flags[pos]|=mask
+   missing.append(code)
+ return s,flags,missing
+
 def merge(a,x,b,y,sid,eb):
  ra=eq(a,x);rb=eq(b,y)
  assert len(ra)==2400 and len(rb)==10000
@@ -102,6 +123,10 @@ def merge(a,x,b,y,sid,eb):
   assert 0<=i<len(b)-len(v)
   q[i:i+len(v)]=v
   allowed.update(range(i,i+len(v)))
+ start,flags,missing=upgrade_flags(b,y)
+ for code in missing:
+  pos=40+UPGRADE_MISSIONS[code]//8
+  put(start+pos,flags[pos:pos+1])
  def part(buf,t,k):
   i,j,_=sub(buf,t,'_Equip' if k=='_AccessoryBox' else '_Item')[h(k)]
   assert u(buf,i+8)==17 and j-i==24+40*u(buf,i+16)
@@ -182,7 +207,11 @@ def merge(a,x,b,y,sid,eb):
   assert obj(p,4)==(eb,y)
   assert p[eb:]==b[eb:]
   for k,(s,e,t) in y.items():
-   if k not in [h('_Equip'),h('_Item')]:assert p[s:e]==b[s:e]
+   if k==h('_Mission'):
+    stop=start+len(flags)
+    assert s<=start<stop<=e
+    assert p[s:e]==b[s:start]+flags+b[stop:e]
+   elif k not in [h('_Equip'),h('_Item')]:assert p[s:e]==b[s:e]
   for k,changed in [('_Equip',['_EquipBox','_AccessoryBox']),('_Item',['_BoxItem','_ItemFoundFlag'])]:
    a1=sub(b,y,k);a2=sub(p,y,k)
    assert a1==a2
@@ -198,10 +227,10 @@ def merge(a,x,b,y,sid,eb):
     for k in basic:assert val(p,m,k).startswith(val(a,src,k))
   assert sum(row[1]!=141 for row in rc)==sum(row[1]!=141 for row in rb)+len(modified)
 
- if q==b:return None,stats,records,skips
+ if q==b:return None,stats,records,skips,missing
  raw=sc.pack_save(bytes(q),sid)
  verify(raw)
- return raw,stats,records,skips
+ return raw,stats,records,skips,missing
 def choose(label,seq,*,character=False):
  if not seq:raise ValueError(label+'没有可选项。请先在两个版本创建角色，保存并退出。')
  print('\n'+label)
@@ -486,7 +515,8 @@ def run(user,action,backups):
   if n:choices.append((f'{filename}  {n}',(filename,p,end,d)))
  n,b,end,y=choose('选择接收装备和道具的 Beta 角色',choices,character=True)
  print('正在合并副本并回读验证，请等待预览结果，不要按回车。',flush=True)
- raw,stats,rec,sk=merge(a,x,b,y,sid,end)
+ raw,stats,rec,sk,missing=merge(a,x,b,y,sid,end)
+ print('将补齐装备强化任务完成标记：'+'、'.join(missing) if missing else '装备强化任务完成标记 002170、010115 均已开启。')
  print('新增装备',len(rec),'件，跳过相同装备',sk['duplicate'],'件，无法匹配',sk['gear'],'件')
  for k,title in [('_BoxItem','道具'),('_AccessoryBox','装饰品')]:
   print(title,'新增',stats[k][2],'种，数量提高',stats[k][3],'种，跳过',sk[k],'种')
@@ -500,7 +530,7 @@ def run(user,action,backups):
   replace_files(ret,beta,old,{('Beta',n):raw},save,'合并前')
  else:print('已取消，存档未改动。')
 def main():
- print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.4.1')
+ print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.4.2')
  global proxy
  proxy=ask_proxy()
  print('请先退出游戏并等待 Steam 云同步完成。')

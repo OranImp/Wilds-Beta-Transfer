@@ -1,6 +1,7 @@
 """Run with python -m unittest -v on Windows. No real saves or network required."""
 import json
 import os
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,6 +21,37 @@ class SourceTests(unittest.TestCase):
     def test_invalid_repeat_stops(self):
         with self.assertRaisesRegex(ValueError,'数量异常'):
             app.source_counts([(1,6,0),(1,10000,1)],0,'箱')
+
+
+class UpgradeTests(unittest.TestCase):
+    def setUp(self):
+        # Synthetic mission with a nonzero field offset and unrelated bits set.
+        self.data = bytearray(268)
+        struct.pack_into('<10I', self.data, 24, 0x71379cfa, 17, 2, 0x1ca59446,
+                         0x861ab707, 0xffffffff, 8, 4, 47, 0)
+        struct.pack_into('<4I', self.data, 252, 0xb8190ec9, 7, 4, 1504)
+        self.data[64:252] = bytes([0x91])*188
+
+    def read_flags(self):
+        with patch.object(app, 'h', side_effect=lambda name: name), patch.object(
+                app, 'sub', return_value={'_MissionClearFlag': (24,268,17)}):
+            return app.upgrade_flags(bytes(self.data), {})
+
+    def test_only_missing_missions_change(self):
+        for a,b in ((0,0),(32,0),(0,2),(32,2)):
+            self.data[66],self.data[73] = 0x91|a,0x91|b
+            expected = self.data[24:]
+            expected[42],expected[49] = 0xb1,0x93
+            start,flags,missing = self.read_flags()
+            self.assertEqual((start,flags),(24,expected))
+            self.assertEqual(missing, ([] if a else ['002170']) + ([] if b else ['010115']))
+
+    def test_incompatible_layout_stops(self):
+        for offset in (44,48,52,264):
+            self.data[offset] ^= 1
+            with self.assertRaises(ValueError):
+                self.read_flags()
+            self.data[offset] ^= 1
 
 
 class BackupTests(unittest.TestCase):
