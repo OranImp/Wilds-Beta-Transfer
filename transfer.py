@@ -586,7 +586,7 @@ def run(user,action,backups):
   replace_files(ret,beta,old,{('Beta',n):raw},save,'合并前')
  else:print('已取消，存档未改动。')
 def main():
- print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.4.2')
+ print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.4.3')
  global proxy
  proxy=ask_proxy()
  print('请先退出游戏并等待 Steam 云同步完成。')
