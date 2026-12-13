@@ -1008,8 +1008,23 @@ VERSIONS={'Retail':'正式版','Beta':'Beta'}
 def checked_path(p):
  for part in (p,*p.parents):
   if part.is_symlink() or getattr(part,'is_junction',lambda:False)():
-   raise ValueError('路径包含链接或联接，请使用实际存档目录。')
+   try:target=os.readlink(part).removeprefix('\\\\?\\')
+   except OSError:target=None
+   hint=f' -> {target}' if target else ''
+   raise ValueError(f'路径包含链接或联接：{part}{hint}，请使用实际目录。')
  return p
+
+def resolve_dir_root(path,label=None):
+ p=Path(path).absolute()
+ if not any(part.is_symlink() or getattr(part,'is_junction',lambda:False)() for part in (p,*p.parents)):
+  return p
+ try:resolved=p.resolve(strict=True)
+ except OSError as exc:raise ValueError(f'路径包含无法解析的链接或联接：{p}') from exc
+ if not resolved.is_dir():raise ValueError(f'链接目标不是有效目录：{p} -> {resolved}')
+ checked_path(resolved)
+ if label and resolved!=p:
+  print(f'提示：检测到{label}为链接/联接，已自动使用实际目录 {resolved}')
+ return resolved
 
 def valid_name(k,n):
  pattern={'Retail':r'data(?:00-1|[0-9]{3}Slot)\.bin','Beta':r'SS4_data(?:00-1|[0-9]{3}Slot)\.bin'}
@@ -1306,19 +1321,10 @@ def run(user,action,backups):
   if external and external_bytes(checked_path(external))!=source:raise RuntimeError('来源存档已变化，请重新预览。')
   replace_files(ret,beta,old,{('Beta',n):raw},save,'合并前')
  else:print('已取消，存档未改动。')
-def main():
- print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.6.2')
- print('请先退出游戏并等待 Steam 云同步完成。')
- closed()
- print('1 自动查找并预览合并    2 回档    3 立即备份')
- action=input('4 导入本地或 Steam 云存档文件（无需安装正式版）    回车退出 > ').strip()
- if action not in ('1','2','3','4'):return
- try:steam=Path(winreg.QueryValueEx(winreg.OpenKey(winreg.HKEY_CURRENT_USER,r'Software\Valve\Steam'),'SteamPath')[0])
- except OSError:steam=Path(r'C:\Program Files (x86)\Steam')
- if not (steam/'userdata').is_dir():steam=Path(input('请输入 Steam 安装目录 > ').strip().strip('"'))
- backups=Path(os.environ['LOCALAPPDATA'])/'WildsBetaTransfer'/'Backups'
+def find_users(userdata,action,backups,only_user=None):
+ candidates=[only_user] if only_user is not None else sorted(userdata.glob('*'))
  users=[]
- for user in sorted((steam/'userdata').glob('*')):
+ for user in candidates:
   if not user.is_dir() or not user.name.isascii() or not user.name.isdigit():continue
   ret=user/'2246340/remote/win64_save'
   beta=user/'3065170/remote/win64_save'
@@ -1326,10 +1332,63 @@ def main():
   if action=='2' and not any((backups/user.name).glob('*/info.json')):continue
   if action=='3' and not (ret.is_dir() or beta.is_dir()):continue
   users.append((user.name,user))
- if not users:raise ValueError('没有找到可回档的账号，请检查备份目录。' if action=='2' else '未找到所需 Steam 存档，请先创建角色并保存。')
+ return users
+
+def locate_steam_dir(raw_text):
+ text=raw_text.strip().strip('"').strip("'")
+ if not text:raise ValueError('路径为空。')
+ p=Path(text).absolute()
+ if not p.exists():raise ValueError(f'路径不存在：{p}')
+ if p.is_file():p=p.parent
+ for cur in (p,*p.parents):
+  if cur.name in ('3065170','2246340') and cur.parent.name.isascii() and cur.parent.name.isdigit():
+   ud=resolve_dir_root(cur.parent.parent,'Steam userdata 目录')
+   return ud,ud/cur.parent.name
+ if p.name.isascii() and p.name.isdigit() and ((p/'3065170').is_dir() or (p/'2246340').is_dir() or p.parent.name.lower()=='userdata'):
+  ud=resolve_dir_root(p.parent,'Steam userdata 目录')
+  return ud,ud/p.name
+ if (p/'userdata').is_dir():
+  st=resolve_dir_root(p,'Steam 目录')
+  ud=resolve_dir_root(st/'userdata','Steam userdata 目录')
+  return ud,None
+ if p.name.lower()=='userdata' or any(c.is_dir() and c.name.isascii() and c.name.isdigit() and ((c/'3065170').is_dir() or (c/'2246340').is_dir()) for c in p.iterdir()):
+  ud=resolve_dir_root(p,'Steam userdata 目录')
+  return ud,None
+ raise ValueError('未在该路径下找到 Steam 的 userdata 或 3065170 存档目录，请拖入 Steam 目录、userdata 目录或 Beta 存档目录。')
+
+def main():
+ print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.6.3')
+ print('请先退出游戏并等待 Steam 云同步完成。')
+ closed()
+ print('1 自动查找并预览合并    2 回档    3 立即备份')
+ action=input('4 导入本地或 Steam 云存档文件（无需安装正式版）    回车退出 > ').strip()
+ if action not in ('1','2','3','4'):return
+ try:auto_steam=Path(winreg.QueryValueEx(winreg.OpenKey(winreg.HKEY_CURRENT_USER,r'Software\Valve\Steam'),'SteamPath')[0])
+ except OSError:auto_steam=Path(r'C:\Program Files (x86)\Steam')
+ backups=resolve_dir_root(Path(os.environ['LOCALAPPDATA']),'LocalAppData 目录')/'WildsBetaTransfer'/'Backups'
+ users=[]
+ try:
+  if (auto_steam/'userdata').is_dir():
+   st=resolve_dir_root(auto_steam,'Steam 目录')
+   ud=resolve_dir_root(st/'userdata','Steam userdata 目录')
+   users=find_users(ud,action,backups)
+ except ValueError as exc:
+  print('自动查找 Steam 目录失败：',exc)
+ if not users:
+  print(f'未在默认 Steam 目录（{auto_steam}）下找到可用存档。')
+  while not users:
+   raw=input('请手动输入或拖入 Steam 目录、userdata 目录或 Beta 存档目录（回车退出） > ').strip()
+   if not raw:return
+   try:
+    ud,only_user=locate_steam_dir(raw)
+    users=find_users(ud,action,backups,only_user=only_user)
+    if not users:
+     print('该目录下账号没有可回档的备份记录。' if action=='2' else '该目录下未找到所需存档（请确认已创建并保存 Beta 角色，或核对目录是否正确）。')
+   except (ValueError,OSError) as exc:
+    print(exc)
  user=choose('选择 Steam 本机用户',users)
  run(user,action,backups)
 if __name__=='__main__':
  try:main()
  except (KeyboardInterrupt,EOFError):print('已取消')
- except Exception as e:print('操作未完成。请检查版本、存档和权限。',type(e).__name__,str(e)[:160]);sys.exit(1)
+ except Exception as e:print('操作未完成。请检查版本、存档和权限。',type(e).__name__,str(e)[:300]);sys.exit(1)

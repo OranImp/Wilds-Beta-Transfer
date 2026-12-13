@@ -780,3 +780,121 @@ class HealingAndStartupTests(unittest.TestCase):
         out_text = proc.stdout.decode('utf-8', errors='replace')
         self.assertIn('找不到内置运行环境', out_text)
         self.assertIn('Source code', out_text)
+
+
+class PathGuardAndManualLocateTests(unittest.TestCase):
+    @staticmethod
+    def _make_junction(link_path, target_path):
+        subprocess.run(
+            ['cmd.exe', '/c', 'mklink', '/J', str(link_path), str(target_path)],
+            check=True,
+            capture_output=True,
+        )
+
+    def test_checked_path_reports_junction_and_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            real = base / 'RealDir'
+            (real / 'child').mkdir(parents=True)
+            junc = base / 'JuncDir'
+            self._make_junction(junc, real)
+            try:
+                with self.assertRaises(ValueError) as ctx:
+                    app.checked_path(junc / 'child' / 'file.bin')
+                msg = str(ctx.exception)
+                self.assertIn(str(junc), msg)
+                self.assertIn(str(real), msg)
+                self.assertNotIn('\\\\?\\', msg)
+            finally:
+                if junc.exists() or junc.is_symlink():
+                    os.rmdir(junc)
+
+    def test_resolve_dir_root_follows_junction_and_preserves_inner_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            real = base / 'RealSteam'
+            real.mkdir()
+            junc = base / 'JuncSteam'
+            self._make_junction(junc, real)
+            inner_target = base / 'InnerTarget'
+            inner_target.mkdir()
+            inner_junc = real / 'InnerJunc'
+            try:
+                buf = StringIO()
+                with redirect_stdout(buf):
+                    self.assertEqual(app.resolve_dir_root(real, 'Steam 目录'), real.resolve())
+                self.assertEqual(buf.getvalue(), '')
+
+                buf2 = StringIO()
+                with redirect_stdout(buf2):
+                    resolved = app.resolve_dir_root(junc, 'Steam 目录')
+                self.assertEqual(resolved, real.resolve())
+                self.assertIn('已自动使用实际目录', buf2.getvalue())
+                self.assertEqual(app.checked_path(resolved), resolved)
+
+                self._make_junction(inner_junc, inner_target)
+                with self.assertRaises(ValueError) as ctx_inner:
+                    app.checked_path(inner_junc / '3065170')
+                self.assertIn(str(inner_junc), str(ctx_inner.exception))
+
+                os.rmdir(real / 'InnerJunc')
+                inner_junc = None
+                shutil.rmtree(real)
+                with self.assertRaisesRegex(ValueError, '无法解析'):
+                    app.resolve_dir_root(junc, 'Steam 目录')
+            finally:
+                if inner_junc is not None and inner_junc.exists():
+                    os.rmdir(inner_junc)
+                if junc.is_junction() or junc.is_symlink():
+                    os.rmdir(junc)
+
+    def test_locate_steam_dir_and_find_users(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            steam_real = base / 'MovedSteam'
+            ud = steam_real / 'userdata'
+            acc = ud / '897182920'
+            beta_dir = acc / '3065170' / 'remote' / 'win64_save'
+            ret_dir = acc / '2246340' / 'remote' / 'win64_save'
+            beta_dir.mkdir(parents=True)
+            ret_dir.mkdir(parents=True)
+            beta_file = beta_dir / 'SS4_data002Slot.bin'
+            beta_file.write_bytes(b'DSSSdummy')
+
+            # Second account with only Retail (no Beta save)
+            acc2 = ud / '123456789'
+            (acc2 / '2246340' / 'remote' / 'win64_save').mkdir(parents=True)
+
+            steam_junc = base / 'SteamJunc'
+            self._make_junction(steam_junc, steam_real)
+            backups = base / 'Backups'
+            backups.mkdir()
+            try:
+                for raw_in, expect_user in (
+                    (str(steam_real), None),
+                    (str(steam_junc), None),
+                    (str(ud), None),
+                    (str(acc), ud / '897182920'),
+                    (str(acc / '3065170'), ud / '897182920'),
+                    (str(beta_dir), ud / '897182920'),
+                    (f'"{beta_file}"', ud / '897182920'),
+                ):
+                    with redirect_stdout(StringIO()):
+                        got_ud, got_only = app.locate_steam_dir(raw_in)
+                    self.assertEqual(got_ud, ud.resolve())
+                    self.assertEqual(got_only, expect_user)
+
+                for act in ('1', '4'):
+                    found = app.find_users(ud, act, backups)
+                    self.assertEqual(found, [('897182920', acc)])
+                found_all = app.find_users(ud, '3', backups)
+                self.assertEqual([u[0] for u in found_all], ['123456789', '897182920'])
+                found_only = app.find_users(ud, '3', backups, only_user=acc)
+                self.assertEqual(found_only, [('897182920', acc)])
+
+                for bad_in in ('', str(base / 'NonExistent'), str(base)):
+                    with self.assertRaises(ValueError):
+                        app.locate_steam_dir(bad_in)
+            finally:
+                if steam_junc.is_junction() or steam_junc.is_symlink():
+                    os.rmdir(steam_junc)
