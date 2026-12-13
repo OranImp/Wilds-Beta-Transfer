@@ -424,3 +424,86 @@ class V06FeaturesTests(unittest.TestCase):
                 pt_off, pt_len = app.field_payload(out, f2[app.h('Point')][0], 16)
                 self.assertEqual(pt_off % 16, 0)
                 self.assertEqual(app.mandrake_decode(out, pt_off), 777)
+
+    def test_sanitize_outer_weapons_14(self):
+        vals = [-1] * 14
+        vals[0] = 0       # valid GS
+        vals[3] = 42      # valid Tachi in gear
+        vals[5] = 777     # invalid/DLC weapon ID
+        vals[13] = 70     # 70 missing in lightbowgun (cat=13, v=13)
+        buf = bytearray(b'\x00' * 8 + struct.pack('<4I14h', 5, 2, 14, 0, *vals))
+        out, cleared = app.sanitize_outer_weapons_14(bytes(buf), (0, len(buf), 4294967295), app.gear)
+        self.assertEqual(cleared, 2)
+        self.assertEqual(out[0], 0)
+        self.assertEqual(out[3], 42)
+        self.assertEqual(out[5], -1)
+        self.assertEqual(out[13], -1)
+
+    def test_sanitize_appearance_equip_index(self):
+        idxs = (0, 73, 3, 42, 25, 74, 0, 0, 0, 0, 0, 0, 0, 0, 0)  # class 0 wid 73 is invalid, class 3 wid 42 is valid
+        san = app.sanitize_appearance_equip_index(idxs, app.gear)
+        self.assertEqual(san, (0, -1, 3, 42, 25, 74, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        bad_wt = (99, 1, -1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        self.assertEqual(app.sanitize_appearance_equip_index(bad_wt, app.gear)[:4], (99, -1, -1, -1))
+
+    def _build_outer_armor_5parts(self, pairs):
+        out = bytearray()
+        arr_start = len(out)
+        out.extend(struct.pack('<2I4I', 0xe4e90083, 4294967295, 17, 0, 5, 0))
+        for ser, gen in pairs:
+            out.extend(struct.pack('<2I', 2, 0x11111111))
+            out.extend(struct.pack('<2I', 0xa56fd06b, 7))
+            out.extend(struct.pack('<Ii', 4, ser))
+            out.extend(struct.pack('<2I', 0x99affde8, 7))
+            out.extend(struct.pack('<Ii', 4, gen))
+        return bytes(out), {0xe4e90083: (arr_start, len(out), 4294967295)}
+
+    def test_sanitize_outer_armor_5parts_mixed_and_oneset(self):
+        valid_ser = next(s for cat, s, p in app.gear if cat in (0, 1) and s not in app.ONE_SET_ARMOR_SERIES and all((0, s, pp) in app.gear or (1, s, pp) in app.gear for pp in range(5)))
+        # Mixed valid + DLC (157) + invalid gender (2)
+        b_mix, d_mix = self._build_outer_armor_5parts([(valid_ser, 0), (157, 0), (valid_ser, 2), (0, -1), (valid_ser, 1)])
+        san, clr = app.sanitize_outer_armor_5parts(b_mix, d_mix, app.gear)
+        self.assertEqual(san, [(valid_ser, 0), (0, -1), (0, -1), (0, -1), (valid_ser, 1)])
+        self.assertEqual(clr, {1, 2})
+
+        # Complete OneSet (207) -> preserved
+        b_full, d_full = self._build_outer_armor_5parts([(207, 0)] * 5)
+        san_f, clr_f = app.sanitize_outer_armor_5parts(b_full, d_full, app.gear)
+        self.assertEqual(san_f, [(207, 0)] * 5)
+        self.assertEqual(clr_f, set())
+
+        # Partial / mismatched OneSet -> atomically cleared
+        for broken in (
+            [(207, 0), (207, 0), (207, 0), (valid_ser, 0), (valid_ser, 0)],
+            [(207, 0), (207, 1), (207, 0), (207, 0), (207, 0)],
+            [(207, 0), (0, -1), (207, 0), (207, 0), (207, 0)],
+        ):
+            b_brk, d_brk = self._build_outer_armor_5parts(broken)
+            san_b, clr_b = app.sanitize_outer_armor_5parts(b_brk, d_brk, app.gear)
+            self.assertEqual(san_b, [(0, -1)] * 5)
+            self.assertEqual(clr_b, {0, 1, 2, 3, 4})
+
+    def test_truncated_oneset_rejected(self):
+        buf, fields = self._build_outer_armor_5parts([(207, 0)] * 4)
+        buf = buf[:16] + struct.pack('<I', 4) + buf[20:]
+        with self.assertRaisesRegex(ValueError, '部位数异常'):
+            app.sanitize_outer_armor_5parts(buf, fields, app.gear)
+
+    def test_clear_pigment_apply_bits(self):
+        # Build _ArmorPigment with _IsApplyA and _IsApplyB bitsets
+        buf = bytearray()
+        pig_d = {}
+        for fn, init_byte in (('_IsApplyA', 0b11111), ('_IsApplyB', 0b10101)):
+            s = len(buf)
+            buf.extend(struct.pack('<2I2I', app.h(fn), 17, 2, 0x22222222))
+            buf.extend(struct.pack('<2I4I', 0x861ab707, 4294967295, 8, 4, 1, 0))
+            buf.extend(struct.pack('<I', init_byte))
+            buf.extend(struct.pack('<3I', 0xb8190ec9, 7, 4) + struct.pack('<I', 5))
+            pig_d[app.h(fn)] = (s, len(buf), 17)
+        q = bytearray(buf)
+        def put(i, v): q[i:i+len(v)] = v
+        app.clear_pigment_apply_bits(q, pig_d, {1, 2, 4}, put)
+        off_a, _, _ = app.read_bitset(q, pig_d, '_IsApplyA')
+        off_b, _, _ = app.read_bitset(q, pig_d, '_IsApplyB')
+        self.assertEqual(q[off_a] & 0b11111, 0b01001)
+        self.assertEqual(q[off_b] & 0b11111, 0b00001)

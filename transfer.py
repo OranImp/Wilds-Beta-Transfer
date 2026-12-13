@@ -188,6 +188,9 @@ def realign_rsz(buf,start,end,str_replacements):
 
 RETAIL_OUTER_ARMOR_STRIDE=am.RETAIL_SERIES_MAX*am.PARTS
 BETA_OUTER_ARMOR_STRIDE=am.BETA_SERIES_MAX*am.PARTS
+OUTER_WEAPON_FIELDS=('_LongSword','_ShortSword','_TwinSword','_Tachi','_Hammer','_Whistle','_Lance','_GunLance','_SlashAxe','_ChargeAxe','_Rod','_Bow','_HeavyBowgun','_LightBowgun')
+# Beta armorseriesdata.user.3 `_IsOneSet == 1` (series 207 = Demon Prayer Beads α).
+ONE_SET_ARMOR_SERIES=frozenset({207})
 
 def mandrake_decode(buf,off):
  v,m=struct.unpack_from('<2q',buf,off)
@@ -307,16 +310,59 @@ def or_bitset(src_buf,src_off,src_max,dst_q,dst_off,dst_max,put):
     added+=1
  return added
 
-def sanitize_outer_armor_5parts(buf,struct_dict,valid_gear):
+def sanitize_outer_armor_5parts(buf,struct_dict,valid_gear,one_set_series=ONE_SET_ARMOR_SERIES):
  arr=struct_dict[0xe4e90083]
- out=[]
+ raw=[]
  for part,_,_,el in iter_obj_array(buf,{0xe4e90083:arr},0xe4e90083):
   ser=struct.unpack_from('<i',buf,el[0xa56fd06b][0]+12)[0]
   gen=struct.unpack_from('<i',buf,el[0x99affde8][0]+12)[0]
-  if gen!=-1 and ser!=0 and (0,ser,part) not in valid_gear and (1,ser,part) not in valid_gear:
-   ser,gen=0,-1
-  out.append((ser,gen))
- return out
+  raw.append((ser,gen))
+ if len(raw)!=5:raise ValueError('外观防具部位数异常，已停止迁移。')
+ out=[];cleared=set();has_one_set=False
+ for part,(ser,gen) in enumerate(raw):
+  if ser in one_set_series and gen!=-1:has_one_set=True
+  if gen==-1 or ser==0:
+   out.append((0,-1))
+  elif gen in (0,1) and ((0,ser,part) in valid_gear or (1,ser,part) in valid_gear):
+   out.append((ser,gen))
+  else:
+   out.append((0,-1));cleared.add(part)
+ if has_one_set:
+  s0,g0=out[0]
+  if not (s0 in one_set_series and g0 in (0,1) and all(p==(s0,g0) for p in out)):
+   out=[(0,-1)]*len(out)
+   cleared=set(range(len(out)))
+ return out,cleared
+
+def sanitize_outer_weapons_14(buf,field_tuple,valid_gear):
+ s,_,t=field_tuple
+ assert t==4294967295 and struct.unpack_from('<3I',buf,s+8)==(5,2,14)
+ vals=struct.unpack_from('<14h',buf,s+24)
+ out=[];cleared=0
+ for wtype,wid in enumerate(vals):
+  if wid==-1 or (13,wtype,wid) in valid_gear:out.append(wid)
+  else:out.append(-1);cleared+=1
+ return tuple(out),cleared
+
+def sanitize_appearance_equip_index(idxs,valid_gear):
+ out=list(idxs)
+ for wt_pos,wid_pos in ((0,1),(2,3)):
+  wid=out[wid_pos];wt=out[wt_pos]
+  if wid!=-1 and not (0<=wt<14 and (13,wt,wid) in valid_gear):
+   out[wid_pos]=-1
+ return tuple(out)
+
+def clear_pigment_apply_bits(dst_q,pigment_dict,cleared_parts,put):
+ if not cleared_parts:return
+ for fn in ('_IsApplyA','_IsApplyB'):
+  kh=h(fn)
+  if kh not in pigment_dict:continue
+  off,ln,mx=read_bitset(dst_q,pigment_dict,kh)
+  limit=min(mx,ln*8)
+  for part in cleared_parts:
+   if 0<=part<limit:
+    idx=off+part//8;mask=1<<(part%8)
+    if dst_q[idx]&mask:put(idx,bytes([dst_q[idx]&~mask]))
 
 def apply_outer_armor_5parts(dst_buf,dst_dict,parts,put):
  arr=dst_dict[0xe4e90083]
@@ -531,10 +577,18 @@ def merge(a,x,b,y,sid,eb,wear=False,sync_all=False):
  if h('_OuterWeaponFlagParam') in eq_r and h('_OuterWeaponFlagParam') in eq_b:
   rwp=sub(a,eq_r,'_OuterWeaponFlagParam');bwp=sub(b,eq_b,'_OuterWeaponFlagParam')
   ow_added=0
-  for wk,(ws,_,wt) in bwp.items():
-   if wt==17 and wk in rwp and rwp[wk][2]==17:
-    roff,_,rmax=read_bitset(a,rwp,wk);boff,_,bmax=read_bitset(b,bwp,wk)
-    ow_added+=or_bitset(a,roff,rmax,q,boff,bmax,put)
+  for wtype,wfn in enumerate(OUTER_WEAPON_FIELDS):
+   wk=h(wfn)
+   if wk in bwp and bwp[wk][2]==17 and wk in rwp and rwp[wk][2]==17:
+    roff,rlen,rmax=read_bitset(a,rwp,wk);boff,blen,bmax=read_bitset(b,bwp,wk)
+    blimit=min(bmax,blen*8)
+    for bit in sorted(am.bits_of(a[roff:roff+rlen],rmax)):
+     if not (0<=bit<blimit and (13,wtype,bit) in gear):
+      skips['outer_weapon_skip']+=1;continue
+     idx=boff+bit//8;mask=1<<(bit%8)
+     if not q[idx]&mask:
+      put(idx,bytes([q[idx]|mask]))
+      ow_added+=1
   if ow_added:
    skips['outer_weapon_bits']=ow_added
    touched_equip.add(h('_OuterWeaponFlagParam'))
@@ -633,30 +687,48 @@ def merge(a,x,b,y,sid,eb,wear=False,sync_all=False):
   return tuple(out)
 
  if h('_AppearanceMySet') in eq_r and h('_AppearanceMySet') in eq_b:
-  app_shared=(0xfb56d596,h('_ArmorPigment'),h('_EquipVisible'),h('_CharmEquipped'),0x6724876a,0x922bf6b3,0x42f2cfe1,0xe28ddbf5,0x159260c8)
-  app_other=tuple(k for k in app_shared if k!=0xfb56d596)
+  # Preserve Beta _CharmEquipped (Beta charm.user.3 has 0 entries) and *_MR weapon flags.
+  app_shared=(0xfb56d596,h('_ArmorPigment'),h('_EquipVisible'),0x6724876a,0x922bf6b3,0x42f2cfe1,0xe28ddbf5,0x159260c8)
+  app_other=tuple(k for k in app_shared if k not in (0xfb56d596,h('_ArmorPigment')))
+  def app_pigment_sig(buf,pig_d,cleared):
+   ca_s=pig_d[h('ColorA')][0];cb_s=pig_d[h('ColorB')][0]
+   _,ca_n=field_payload(buf,ca_s,4294967295);_,cb_n=field_payload(buf,cb_s,4294967295)
+   ap_bits=[]
+   for fn in ('_IsApplyA','_IsApplyB'):
+    off,ln,mx=read_bitset(buf,pig_d,fn)
+    ap_bits.append(tuple(i for i in sorted(am.bits_of(buf[off:off+ln],mx)) if i not in cleared))
+   return (bytes(buf[ca_s+24:ca_s+24+ca_n]),bytes(buf[cb_s+24:cb_s+24+cb_n]),tuple(ap_bits))
   def app_sig(buf,el):
    mp=obj(buf,el[h('_MysetParam')][0]+8)[1]
    outer=obj(buf,el[0xfb56d596][0]+8)[1]
-   return (read_rsz_str(buf,mp[h('MysetName')]),tuple(sanitize_outer_armor_5parts(buf,outer,gear)),struct_sig(buf,el,app_other))
+   ei=obj(buf,mp[h('_EquipIndex')][0]+8)[1]
+   san_parts,cleared=sanitize_outer_armor_5parts(buf,outer,gear)
+   raw_eidx=struct.unpack_from('<15i',buf,ei[h('Index')][0]+24)
+   san_eidx=sanitize_appearance_equip_index(raw_eidx,gear)
+   pig=obj(buf,el[h('_ArmorPigment')][0]+8)[1]
+   return (read_rsz_str(buf,mp[h('MysetName')]),tuple(san_parts),san_eidx,app_pigment_sig(buf,pig,cleared),struct_sig(buf,el,app_other)),san_parts,cleared,san_eidx,raw_eidx!=san_eidx
   am_keys=set();am_free=[]
   for _,_,_,el in iter_obj_array(b,eq_b,h('_AppearanceMySet')):
    mp=obj(b,el[h('_MysetParam')][0]+8)[1]
-   if struct.unpack_from('<H',b,mp[h('IsEmpty')][0]+12)[0]==0:am_keys.add(app_sig(b,el))
+   if struct.unpack_from('<H',b,mp[h('IsEmpty')][0]+12)[0]==0:am_keys.add(app_sig(b,el)[0])
    else:am_free.append(el)
   am_iter=iter(am_free)
   for _,_,_,el in iter_obj_array(a,eq_r,h('_AppearanceMySet')):
    mp=obj(a,el[h('_MysetParam')][0]+8)[1]
    if struct.unpack_from('<H',a,mp[h('IsEmpty')][0]+12)[0]!=0:continue
-   sig_key=app_sig(a,el)
+   sig_key,san_parts,cleared,san_eidx,weapon_removed=app_sig(a,el)
+   if (cleared or weapon_removed) and all(p==(0,-1) for p in san_parts) and san_eidx[1]==-1 and san_eidx[3]==-1:
+    skips['appearance_myset_skip']+=1;continue
    if sig_key in am_keys:continue
    bel=next(am_iter,None)
    if bel is None:skips['full']+=1;break
    copy_struct_preserve_ver(a,el,b,bel,put,skip_keys=tuple(k for k in bel if k not in app_shared))
-   r_outer=obj(a,el[0xfb56d596][0]+8)[1];b_outer=obj(b,bel[0xfb56d596][0]+8)[1]
-   apply_outer_armor_5parts(b,b_outer,sanitize_outer_armor_5parts(a,r_outer,gear),put)
+   b_outer=obj(b,bel[0xfb56d596][0]+8)[1]
+   apply_outer_armor_5parts(b,b_outer,san_parts,put)
+   clear_pigment_apply_bits(q,obj(b,bel[h('_ArmorPigment')][0]+8)[1],cleared,put)
    bmp=obj(b,bel[h('_MysetParam')][0]+8)[1]
-   copy_struct_preserve_ver(a,obj(a,mp[h('_EquipIndex')][0]+8)[1],b,obj(b,bmp[h('_EquipIndex')][0]+8)[1],put)
+   bei=obj(b,bmp[h('_EquipIndex')][0]+8)[1]
+   put(bei[h('Index')][0]+24,struct.pack('<15i',*san_eidx))
    put(bmp[h('IsEmpty')][0]+12,b'\x00\x00')
    if sig_key[0]!=read_rsz_str(b,bmp[h('MysetName')]):
     str_replacements[bmp[h('MysetName')][0]]=sig_key[0]
@@ -751,16 +823,32 @@ def merge(a,x,b,y,sid,eb,wear=False,sync_all=False):
   print('将同步主副武器、五件防具和护石，保留 Beta 增幅装备和随从装备。')
 
  if sync_all:
-  for efk in ('_OuterArmorCurrent','OuterMainWeaponCurrent','OuterReserveWeaponCurrent','_ArmorPigment','_EquipVisible','_CharmEquipped'):
+  cleared_cur_armor=set();all_cur_armor_cleared=False
+  for efk in ('_OuterArmorCurrent','OuterMainWeaponCurrent','OuterReserveWeaponCurrent','_ArmorPigment','_EquipVisible'):
    kh=h(efk)
    if kh in eq_r and kh in eq_b:
     pre_q=bytes(q[eq_b[kh][0]:eq_b[kh][1]])
     if efk=='_OuterArmorCurrent':
      r_oac=obj(a,eq_r[kh][0]+8)[1];b_oac=obj(b,eq_b[kh][0]+8)[1]
      copy_struct_preserve_ver(a,r_oac,b,b_oac,put,skip_keys=(0xe4e90083,))
-     apply_outer_armor_5parts(b,b_oac,sanitize_outer_armor_5parts(a,r_oac,gear),put)
-    else:
+     raw_had_armor=any(struct.unpack_from('<i',a,pel[0x99affde8][0]+12)[0]!=-1 and struct.unpack_from('<i',a,pel[0xa56fd06b][0]+12)[0]!=0 for _,_,_,pel in iter_obj_array(a,r_oac,0xe4e90083))
+     san_parts,cleared_cur_armor=sanitize_outer_armor_5parts(a,r_oac,gear)
+     apply_outer_armor_5parts(b,b_oac,san_parts,put)
+     if cleared_cur_armor:skips['outer_armor_current_cleared']+=len(cleared_cur_armor)
+     all_cur_armor_cleared=raw_had_armor and bool(cleared_cur_armor) and all(p==(0,-1) for p in san_parts)
+    elif efk in ('OuterMainWeaponCurrent','OuterReserveWeaponCurrent'):
+     san_w,w_cleared=sanitize_outer_weapons_14(a,eq_r[kh],gear)
+     s_b,_,t_b=eq_b[kh]
+     assert t_b==4294967295 and struct.unpack_from('<3I',b,s_b+8)==(5,2,14)
+     packed_w=struct.pack('<14h',*san_w)
+     if packed_w!=b[s_b+24:s_b+24+28]:put(s_b+24,packed_w)
+     if w_cleared:skips['outer_weapon_current_cleared']+=w_cleared
+    elif efk=='_ArmorPigment':
      copy_struct_preserve_ver(a,{kh:eq_r[kh]},b,{kh:eq_b[kh]},put)
+     clear_pigment_apply_bits(q,obj(b,eq_b[kh][0]+8)[1],cleared_cur_armor,put)
+    elif efk=='_EquipVisible':
+     if not all_cur_armor_cleared:
+      copy_struct_preserve_ver(a,{kh:eq_r[kh]},b,{kh:eq_b[kh]},put)
     if bytes(q[eq_b[kh][0]:eq_b[kh][1]])!=pre_q:touched_equip.add(kh)
   if h('_Item') in x and h('_Item') in y:
    it_r=sub(a,x,'_Item');it_b=sub(b,y,'_Item')
@@ -1146,12 +1234,18 @@ def run(user,action,backups):
  if sk['artian_new'] or sk['artian_inc']:print('机械武器零件 新增',sk['artian_new'],'种，数量提高',sk['artian_inc'],'种')
  if 'zenny_to' in sk:print('资金提升',sk['zenny_from'],'→',sk['zenny_to'])
  if 'point_to' in sk:print('公会点数提升',sk['point_from'],'→',sk['point_to'])
- if sk['outer_armor_bits'] or sk['outer_weapon_bits']:
-  print(f"外观解锁 防具 +{sk['outer_armor_bits']} 项，武器 +{sk['outer_weapon_bits']} 项")
- if any(sk[k] for k in ('equip_myset','appearance_myset','item_myset','shortcut_myset')) or sk['equip_myset_skip']:
+ if sk['outer_armor_bits'] or sk['outer_weapon_bits'] or sk['outer_weapon_skip']:
+  msg=f"外观解锁 防具 +{sk['outer_armor_bits']} 项，武器 +{sk['outer_weapon_bits']} 项"
+  if sk['outer_weapon_skip']:msg+=f"（跳过不兼容武器外观 {sk['outer_weapon_skip']} 项）"
+  print(msg)
+ if any(sk[k] for k in ('equip_myset','appearance_myset','item_myset','shortcut_myset')) or sk['equip_myset_skip'] or sk['appearance_myset_skip']:
   print(f"个人组合新增 装备 {sk['equip_myset']}，外观 {sk['appearance_myset']}，道具 {sk['item_myset']}，快捷轮盘 {sk['shortcut_myset']}")
   if sk['equip_myset_skip']:print('个人组合跳过',sk['equip_myset_skip'],'组（含 Beta 未开放装备或装饰品）。')
- if sk['sync_all_applied']:print('已同步猎人当前外观装备/染色/可见性、随身道具与快捷轮盘。')
+  if sk['appearance_myset_skip']:print('外观个人组合跳过',sk['appearance_myset_skip'],'组（仅含 Beta 未开放外观）。')
+ if sk['sync_all_applied']:
+  print('已同步猎人当前外观装备/染色/可见性、随身道具与快捷轮盘（保留 Beta 随从与饰物状态）。')
+  if sk['outer_weapon_current_cleared'] or sk['outer_armor_current_cleared']:
+   print(f"已清理 Beta 不兼容的当前外观部件：防具 {sk['outer_armor_current_cleared']} 个，武器 {sk['outer_weapon_current_cleared']} 项。")
  if sk['full']:print('可用槽位不足，跳过',sk['full'],'条记录。')
  if raw is None:print('无需更新。');return
  print('联机提示：有玩家反馈移植后出现“未到开放时间”，完全退出并重启游戏后可以进入。原因尚未确认。若仍无法进入或加入任务后掉线，建议先备份当前进度，再用选项 2 恢复合并前的 Beta 角色存档。')
@@ -1161,7 +1255,7 @@ def run(user,action,backups):
   replace_files(ret,beta,old,{('Beta',n):raw},save,'合并前')
  else:print('已取消，存档未改动。')
 def main():
- print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.6')
+ print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.6.1')
  print('请先退出游戏并等待 Steam 云同步完成。')
  closed()
  print('1 自动查找并预览合并    2 回档    3 立即备份')
