@@ -82,8 +82,8 @@ class WearTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 app.plan_worn(self.source, self.rows, mapping)
 
-    def test_unknown_weapon_or_wrong_part(self):
-        for index, category, kind in [(0, 13, 10), (1, 21, 192), (7, 45, 1)]:
+    def test_wrong_weapon_category_or_part(self):
+        for index, category, kind in [(0, 21, 192), (1, 21, 192), (7, 45, 1)]:
             rows = self.rows.copy()
             rows[index] = (index, category, kind, 0, 0, {})
             with self.subTest(index=index), self.assertRaises(ValueError):

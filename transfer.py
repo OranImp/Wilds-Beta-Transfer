@@ -102,10 +102,8 @@ def plan_worn(source,rows,destinations):
    continue
   if not 0<=index<len(rows) or index not in destinations:
    raise ValueError(f'第 {part+1} 个穿戴部位无法完整迁移，已取消。可选择保留 Beta 穿戴。')
-  _,cat,weapon,piece,_,_=rows[index]
+  _,cat,_,piece,_,_=rows[index]
   if part in (0,7):
-   if cat==13 and weapon==10:
-    raise ValueError('暂不支持直接穿戴操虫棍，请保留 Beta 穿戴并自行选择猎虫。')
    valid=cat==13
   elif part==6:
    valid=cat==21
@@ -187,6 +185,7 @@ def merge(a,x,b,y,sid,eb,wear=False):
   size=u(buf,s+8);return (s+12+size-1)&-size,size
  def val(buf,m,k):
   i,n=field(buf,m,k);return buf[i:i+n]
+ def bug(buf,m):return int.from_bytes(val(buf,m,'FreeVal3'),'little',signed=True)
  basic=['Category_Gender','FreeVal0','FreeVal1','FreeVal2','BonusByCreating','BonusByGrinding','GrindingNum','BowgunCustomizeId','EquipmentAccessoryIdArray','FreeVal3','FreeVal4','FreeVal5']
  def entry(m):return int.from_bytes(val(b,m,'EntryNum'),'little')
  serial=max(entry(m) for *_,m in rb)
@@ -214,7 +213,7 @@ def merge(a,x,b,y,sid,eb,wear=False):
    skips['duplicate']+=1;continue
   target_kinsect=None
   if cat==13 and v==10:
-   src_fv3=int.from_bytes(val(a,m,'FreeVal3'),'little',signed=True)
+   src_fv3=bug(a,m)
    target_kinsect=remap_kinsect(src_fv3,ra,destinations,default_kinsect)
    if target_kinsect is None:skips['gear']+=1;continue
   row=next(free,None)
@@ -241,17 +240,50 @@ def merge(a,x,b,y,sid,eb,wear=False):
   default_kinsect=beta_kinsect if beta_kinsect is not None else next((dest for _,dest,c in records if c==37),None)
  for ii,cat,v,w,z,m in rb:
   if cat==13 and v==10:
-   cur_fv3=int.from_bytes(val(b,m,'FreeVal3'),'little',signed=True)
+   cur_fv3=bug(b,m)
    if not (0<=cur_fv3<len(rb) and rb[cur_fv3][1]==37):
     if default_kinsect is None:raise ValueError('Beta 装备箱缺少猎虫，无法修复操虫棍索引。')
     put(field(b,m,'FreeVal3')[0],struct.pack('<i',default_kinsect))
     repaired[ii]=default_kinsect
     skips['repaired_glaives']+=1
 
+ def plan_glaives(hands):
+  # Match both hands before assigning fallbacks. Never rebind an existing Beta weapon.
+  if not hands:return destinations,{}
+  candidates=defaultdict(list)
+  for j,cat,v,*_ in rb:
+   if j<4999 and (cat,v)==(13,10):candidates[signature(b,rb[j][-1])].append(j)
+  for src,dst in destinations.items():
+   if ra[src][1:3]==(13,10) and rb[dst][1]==141:
+    candidates[signature(a,ra[src][-1])].append(dst)
+  chosen={};expected={}
+  for exact in (True,False):
+   for label,src in hands:
+    if src in chosen or src not in destinations:continue
+    wanted=remap_kinsect(bug(a,ra[src][-1]),ra,destinations,None)
+    for dst in candidates[signature(a,ra[src][-1])]:
+     if dst in expected:continue
+     bound=bug(q,rb[dst][-1])
+     if exact and bound!=wanted:continue
+     chosen[src]=dst
+     expected[dst]=bound
+     if not exact:
+      action='保留 Beta 原有绑定' if rb[dst][1]!=141 and dst not in repaired else '已选用替代猎虫'
+      print(f'提示：{label}操虫棍未匹配到原猎虫，{action}。请进入游戏后自行更换猎虫。')
+     break
+  return {**destinations,**chosen},expected
+
  if wear:
   _,source_indices=worn_indices(a,x)
   index_offset,original=worn_indices(b,y)
-  planned=plan_worn(source_indices,ra,destinations)
+  hands=[(label,source_indices[i]) for i,label in ((0,'主武器'),(7,'副武器'))
+         if 0<=source_indices[i]<len(ra) and ra[source_indices[i]][1:3]==(13,10)]
+  if hands and default_kinsect is None:
+   print('没有可用猎虫，已改为仅合并库存并保留 Beta 当前穿戴。请进入游戏后自行换装。')
+   wear=False
+ if wear:
+  wear_map,expected_bugs=plan_glaives(hands)
+  planned=plan_worn(source_indices,ra,wear_map)
   put(index_offset,struct.pack('<8i',*planned))
   print('将同步主副武器、五件防具和护石，保留 Beta 增幅装备和预设。')
 
@@ -277,6 +309,8 @@ def merge(a,x,b,y,sid,eb,wear=False):
     elif code not in map(h,changed):assert p[s:e]==b[s:e]
   rc=eq(p,y);modified={j:i for i,j,cat in records}
   if wear:
+   for dst,index in expected_bugs.items():
+    assert bug(p,rc[dst][-1])==index and 0<=index<len(rc) and rc[index][1]==37
    for src,dst in zip(source_indices,planned):
     if dst!=-1:assert signature(a,ra[src][-1])==signature(p,rc[dst][-1])
   for j,cat,v,w,z,m in rc:
