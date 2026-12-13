@@ -91,6 +91,28 @@
 
 兼容表为本次 Beta 的静态编号快照，适配 Steam AppID 2246340 和 3065170 的已测试角色结构。其他版本可能不兼容。编号匹配也不能保证游戏开放了相应功能。
 
+## 可选：外观（重ね着）解锁
+
+`appearance.py` 是独立脚本，不改变 `transfer.py` 的合并范围与行为，需要时单独运行。
+
+外观在存档里是位表（`_Equip → _OuterArmorFlags → _Value[]`），不是物品，所以不参与装备合并。
+
+```
+# 从正式版角色合并已解锁位（来源只读）
+python -X utf8 appearance.py --from "…\userdata\<SteamID>\2246340\remote\win64_save\data001Slot.bin"
+
+# 或按区间置位（Beta 容量 5000，正式版 2400；超出部分来源里没有数据）
+python -X utf8 appearance.py --range 0-4999
+
+# 确认后写入
+python -X utf8 appearance.py --range 0-4999 --apply
+```
+
+默认 dry-run，只打印统计并做重新打包/解包校验；`--apply` 写入前自动备份到
+`%LOCALAPPDATA%\WildsBetaTransfer\Backups\<SteamID>\<时间>_appearance`。
+
+原理与结构测绘见 [docs/APPEARANCE.md](docs/APPEARANCE.md)。已用真实存档验证：位表并集后对应外观出现在幻化列表；整表置位后男、女造型均可点击并替换。外观列表可能按角色性别过滤，本脚本只改解锁位，不改变角色性别。
+
 ## 许可与致谢
 
 - 本项目采用 **GNU GPL-3.0** 协议开源，完整条款见 [LICENSE](LICENSE)。
