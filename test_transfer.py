@@ -354,3 +354,73 @@ class GlaiveAndGemTests(unittest.TestCase):
         self.assertEqual(app.clean_gem_index(0, 10, rb, read_val), clean_gs)
         # No template for kinsect cat=37 -> fallback to zero bytes
         self.assertEqual(app.clean_gem_index(37, 0, rb, read_val), clean_other)
+
+
+class V06FeaturesTests(unittest.TestCase):
+    def test_shatterseal_in_ids(self):
+        self.assertIn((13, 0, 89), app.gear)
+        self.assertIn((13, 0, 90), app.gear)
+        self.assertNotIn((13, 0, 96), app.gear)
+
+    def test_mandrake_decode(self):
+        buf = bytearray(32)
+        struct.pack_into('<2q', buf, 0, 12345 * 987654321, 987654321)
+        self.assertEqual(app.mandrake_decode(buf, 0), 12345)
+        struct.pack_into('<2q', buf, 0, 100, 0)
+        self.assertIsNone(app.mandrake_decode(buf, 0))
+        struct.pack_into('<2q', buf, 0, 101, 10)
+        self.assertIsNone(app.mandrake_decode(buf, 0))
+        struct.pack_into('<2q', buf, 0, -50, 10)
+        self.assertIsNone(app.mandrake_decode(buf, 0))
+
+    def test_outer_armor_bit_stride_remap(self):
+        # Male bit: series=28, part=2 -> 28*5 + 2 = 142 (assuming (0,28,2) in app.gear)
+        sample_series, sample_part = next((v, w) for c, v, w in app.gear if c in (0, 1) and v < 241)
+        male_bit = sample_series * 5 + sample_part
+        self.assertEqual(app.remap_outer_armor_bit(male_bit, app.gear), male_bit)
+        female_ret = 1205 + sample_series * 5 + sample_part
+        self.assertEqual(app.remap_outer_armor_bit(female_ret, app.gear), 2485 + sample_series * 5 + sample_part)
+        self.assertIsNone(app.remap_outer_armor_bit(490 * 5, app.gear))
+
+    def _build_rsz_buf(self, name):
+        out = bytearray(b'\x00' * 4)
+        out.extend(struct.pack('<2I', 3, 0x11111111))
+        # Field 0: t=15 string
+        raw_s = name.encode('utf-16le')
+        out.extend(struct.pack('<3I', app.h('Name'), 15, len(name)) + raw_s)
+        out.extend(b'\x00' * ((-len(out)) & 3))
+        # Field 1: t=9 size=8 (requires 8-byte alignment after size word)
+        out.extend(struct.pack('<3I', app.h('_Ver'), 9, 8))
+        out.extend(b'\x00' * ((-len(out)) & 7))
+        out.extend(struct.pack('<Q', 0x0102030405060708))
+        # Field 2: t=16 size=16 (requires 16-byte alignment after size word)
+        out.extend(struct.pack('<3I', app.h('Point'), 16, 16))
+        out.extend(b'\x00' * ((-len(out)) & 15))
+        out.extend(struct.pack('<2q', 777 * 999, 999))
+        eb = len(out)
+        out.extend(b'TAIL_164_BYTES!')
+        return bytes(out), eb
+
+    def test_realign_rsz_noop_identity(self):
+        buf, eb = self._build_rsz_buf('个人组合1')
+        out, new_eb = app.realign_rsz(buf, 4, eb, {})
+        self.assertEqual(new_eb, eb)
+        self.assertEqual(out, buf)
+
+    def test_realign_rsz_string_length_change_preserves_8_16_alignment(self):
+        for start_name in ('个人组合1', 'A', '较长的测试组合名字ABCDEF'):
+            buf, eb = self._build_rsz_buf(start_name)
+            _, fields = app.obj(buf, 4)
+            name_start = fields[app.h('Name')][0]
+            for new_name in ('', 'X', '奇偶长度ABC', '初毕业太刀带魔法弓箭1234567'):
+                out, new_eb = app.realign_rsz(buf, 4, eb, {name_start: new_name})
+                self.assertEqual(out[new_eb:], b'TAIL_164_BYTES!')
+                parsed_eb, f2 = app.obj(out, 4)
+                self.assertEqual(parsed_eb, new_eb)
+                self.assertEqual(app.read_rsz_str(out, f2[app.h('Name')]), new_name)
+                ver_off, ver_len = app.field_payload(out, f2[app.h('_Ver')][0], 9)
+                self.assertEqual(ver_off % 8, 0)
+                self.assertEqual(struct.unpack_from('<Q', out, ver_off)[0], 0x0102030405060708)
+                pt_off, pt_len = app.field_payload(out, f2[app.h('Point')][0], 16)
+                self.assertEqual(pt_off % 16, 0)
+                self.assertEqual(app.mandrake_decode(out, pt_off), 777)

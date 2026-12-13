@@ -2,9 +2,21 @@
 
 将 Steam 正式版《怪物猎人：荒野》的猎人装备、装饰品和道具箱内容合并到同一 Steam 账号下的 Ascendance Beta 角色。适用于 Windows x64。
 
-**[下载 v0.5.1 便携版](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.5.1/Wilds-Beta-Transfer-0.5.1-Win64.zip)** · [版本说明与校验值](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.5.1)
+**[下载 v0.6 便携版](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.6/Wilds-Beta-Transfer-0.6-Win64.zip)** · [版本说明与校验值](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.6)
 
-> 实验性工具。已在本地存档副本上测试合并、重复运行和回退。PR 作者已在单套配装上验证穿戴和强化效果，其他配装与联机兼容性仍需验证。请自行保留独立备份，遵守游戏和测试规则。
+> 实验性工具。已在本地存档副本上测试合并、重复运行和回退，并已实机验证猎人当前外观穿戴与猎人装备个人组合，机械武器零件、其他组合与联机兼容性仍需验证。请自行保留独立备份，遵守游戏和测试规则。
+
+## v0.6 全量迁移、外观解锁、个人组合与破碎大剑修复
+
+- **个人组合迁移（追加至空位，不覆盖 Beta 原有组合）**：同步装备个人组合（`_EquipMySet`）、外观个人组合（`_AppearanceMySet`）、道具个人组合（`_ItemMySet`）与自定义快捷轮盘组合（`_CustomShortcutMySet`）。变长组合名称自动重算 RSZ 4/8/16 字节对齐，全程保留 Beta 原有 `*_ver`、`ItemOrder_*`、随从装备与增幅装备槽。
+- **外观解锁与装备/货币扩展**：
+  - 猎人防具外观解锁（`_OuterArmorFlags`）按正式版 `1205` → Beta `2485` 的 B 型/女性步长自动重映射，并经 Beta 有效防具白名单过滤，避免点到未定义条目崩溃；
+  - 同步解锁 14 种武器外观（`_OuterWeaponFlagParam`）；
+  - 新增机械武器零件（`_ArtianPartsBox` / `_ArtianCreateCount`）与资金/公会点数（`_BasicData`，取较高值）迁移；故意保留 Beta 原有随从装备与外观（因 Beta 客户端仅保留少量随从护甲模型，避免模型缺失导致艾露猫身体消失）。
+- **新增 `ALL` 模式**：在穿戴提示处输入 `ALL`，在 `WEAR`（主副武器、五件防具、护石）基础上进一步同步猎人当前外观穿戴、染色/可见性/饰物、随身道具与快捷轮盘（仍保留 Beta 增幅装备、随从装备/外观、角色身份、任务进度与 `ItemOrder_*`）。
+- **破碎大剑修复与操虫棍 `WEAR` 正式内置**：
+  - 兼容表 `ids.json` 补回被旧提取脚本误过滤的“碎裂封镜之剑 / 碎裂封镜之剑【龙窝】”（`[13, 0, 89]`、`[13, 0, 90]`）；
+  - 正式合并 [PR #2（krocci）](https://github.com/OranImp/Wilds-Beta-Transfer/pull/2)，`WEAR` / `ALL` 模式原生支持主副武器操虫棍穿戴，并优先匹配原猎虫或保留 Beta 原有有效绑定。
 
 ## v0.5.1 操虫棍猎虫索引与装备箱崩溃修复
 
@@ -27,10 +39,11 @@
 |---|---|
 | 直接回车 | 保留当前穿戴 |
 | `WEAR` | 同步正式版当前的主副武器、五件防具和护石。**来源空位会卸下对应装备** |
+| `ALL` | 在 `WEAR` 基础上进一步同步猎人当前外观/染色/可见性/饰物、随身道具与快捷轮盘 |
 
-两种方式都会合并库存并补齐强化标记，保留 Beta 增幅装备和配装预设。核对预览后输入 `APPLY` 才会写入。
+三种方式都会合并库存、个人组合、猎人外观解锁位、机械零件、资金与公会点数并补齐强化标记，保留 Beta 增幅装备、随从装备/外观和原有配装预设。核对预览后输入 `APPLY` 才会写入。
 
-感谢 [krocci 的贡献（PR #1）](https://github.com/OranImp/Wilds-Beta-Transfer/pull/1)。
+感谢 [krocci 的贡献（PR #1 / PR #2）](https://github.com/OranImp/Wilds-Beta-Transfer/pull/2)。
 
 ## v0.4.2 装备强化修复
 
@@ -61,17 +74,18 @@
 ## 快速使用
 
 1. 准备正式版存档并在本机保存 Beta 角色，退出游戏，等待 Steam 云同步完成。
-2. 下载 v0.5.1 Win64 压缩包，完整解压到可写目录，双击 **Start.cmd**。GitHub 自动生成的 Source code 包不含 Python 运行环境。
+2. 下载 v0.6 Win64 压缩包，完整解压到可写目录，双击 **Start.cmd**。GitHub 自动生成的 Source code 包不含 Python 运行环境。
 3. 选择操作模式：**3** 立即备份，**2** 回档，**1** 自动查找并预览合并，**4** 导入本地或云存档文件（无需安装正式版）。工具已内置存档编解码，无需联网下载组件，也无需设置代理。
-4. 合并时选本机 Steam 用户，分别选择正式版来源角色和 Beta 目标角色。回车保留 Beta 当前穿戴，输入 **WEAR** 则同时穿戴来源角色的装备。两种方式都会合并库存并补齐强化标记。预览后输入 **APPLY** 写入，直接回车取消。
+4. 合并时选本机 Steam 用户，分别选择正式版来源角色和 Beta 目标角色。回车保留 Beta 当前穿戴，输入 **WEAR** 同步当前装备穿戴，输入 **ALL** 额外同步猎人当前外观、随身道具与快捷轮盘。三种方式都会合并库存、个人组合、猎人外观解锁位、机械零件、资金/公会点数并补齐强化标记。预览后输入 **APPLY** 写入，直接回车取消。
 
 ## 合并范围
 
 - 装备只写入空位。武器、防具、护石和猎虫按属性及镶嵌组合去重，无法匹配的编号会跳过。
-- **WEAR** 同步主副武器、五件防具和护石。来源空位会卸下对应装备，保留 Beta 增幅装备、其他专属位置和配装预设。装备已经入箱时也可以同步穿戴。
-- **操虫棍（源码版）**：主副武器都优先匹配原猎虫。匹配不到时，已有操虫棍保留有效绑定，新入箱的操虫棍可使用默认猎虫。预览会提示需要进游戏更换猎虫的部位。没有可用猎虫时仅合并库存，保留当前穿戴。若 Beta 已有异常引用且没有猎虫可供修复，仍会停止写入。
+- 机械武器零件（`_ArtianPartsBox` / `_ArtianCreateCount`）、资金、公会点数、道具箱和装饰品均合并或取两边较高值；正式版道具箱或装饰品箱出现重复编号时只取最高数量不累加，Beta 目标箱出现重复编号仍停止写入。
+- 外观解锁与个人组合：猎人防具与武器外观解锁按白名单安全开启（含正式版 B 型防具步长重映射）；装备/外观/道具/快捷轮盘个人组合仅追加到 Beta 空位，不覆盖 Beta 已有组合，并保留 Beta 原有 `*_ver` 与 `ItemOrder_*`；刻意保留 Beta 原有随从装备与随从外观（因 Beta 客户端删减了大部分正式版艾露猫护甲模型，防止穿戴后艾露猫模型消失）。
+- **WEAR / ALL** 同步主副武器、五件防具和护石；**ALL** 额外同步猎人当前外观穿戴、染色/可见性/饰物、随身道具与快捷轮盘。来源空位会卸下对应装备，始终保留 Beta 增幅装备、随从装备/外观、角色身份、任务进度（002170 / 010115 强化标记除外）与既有 `ItemOrder_*`。
+- **操虫棍**：主副武器都优先匹配原猎虫。匹配不到时，已有操虫棍保留有效绑定，新入箱的操虫棍可使用默认猎虫。预览会提示需要进游戏更换猎虫的部位。没有可用猎虫时仅合并库存，保留当前穿戴。若 Beta 已有异常引用且没有猎虫可供修复，仍会停止写入。
 - 其他穿戴项无法完整匹配时，请重新运行并直接回车保留 Beta 穿戴。
-- 道具箱和装饰品按两边较高的数量合并。v0.3.1 起，正式版道具箱或装饰品箱出现重复编号时，同编号只取最高数量，不累加。若 Beta 目标箱出现重复编号，仍会停止写入。默认保留 Beta 当前穿戴，始终保留随身袋、角色身份、外观和上述两项标记以外的任务进度。
 - 正式版存档只读。仅替换选中的 Beta 角色文件，工具不修改游戏主包，也不会上传存档。
 
 ## 备份和回档
@@ -86,7 +100,7 @@
 
 ## 从源码运行
 
-在 Windows x64 的 Python 3.14 环境中运行 `python -X utf8 transfer.py`。请保留同目录下的 `save_codec.py` 与 `ids.json`。如需使用 Start.cmd，将 [Python 3.14.7 嵌入版](https://www.python.org/ftp/python/3.14.7/python-3.14.7-embed-amd64.zip) 解压到 `runtime` 子目录（便携版已内置，普通用户无需单独下载）。
+在 Windows x64 的 Python 3.14 环境中运行 `python -X utf8 transfer.py`。请保留同目录下的 `save_codec.py`、`appearance_map.py` 与 `ids.json`。如需使用 Start.cmd，将 [Python 3.14.7 嵌入版](https://www.python.org/ftp/python/3.14.7/python-3.14.7-embed-amd64.zip) 解压到 `runtime` 子目录（便携版已内置，普通用户无需单独下载）。
 
 运行 `python -m unittest -v` 可执行离线单元测试。
 
@@ -96,4 +110,6 @@
 
 - 本项目采用 **GNU GPL-3.0** 协议开源，完整条款见 [LICENSE](LICENSE)。
 - [kvasszn/ree-save-editor](https://github.com/kvasszn/ree-save-editor)（GNU GPL-3.0）提供 RE Engine DSSS / Mandarin 存档格式、加密算法与结构枚举参考。
+- 感谢 [krocci](https://github.com/krocci)（[PR #1](https://github.com/OranImp/Wilds-Beta-Transfer/pull/1)、[PR #2](https://github.com/OranImp/Wilds-Beta-Transfer/pull/2)）贡献 `WEAR` 当前穿戴与主副操虫棍同步支持及完整单测。
+- 感谢 [juice094](https://github.com/juice094)（[PR #3](https://github.com/OranImp/Wilds-Beta-Transfer/pull/3)、[PR #4](https://github.com/OranImp/Wilds-Beta-Transfer/pull/4)、[PR #5](https://github.com/OranImp/Wilds-Beta-Transfer/pull/5)）贡献外观位索引换算模块（`appearance_map.py`）与单元测试，并提供 Beta 外观实机验证及 `*_ver` / `ItemOrder_*` 字段结构测绘与避坑记录。
 - 便携版附带 Python 运行环境，许可见包内 `runtime/LICENSE.txt`。

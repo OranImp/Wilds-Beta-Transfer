@@ -6,6 +6,7 @@ from functools import lru_cache
 base=Path(__file__).resolve().parent
 if str(base) not in sys.path:sys.path.insert(0,str(base))
 import save_codec as sc
+import appearance_map as am
 if not __debug__: raise RuntimeError('需要开启数据校验')
 items,access,gear=json.loads((base/'ids.json').read_text())
 gear=set(map(tuple,gear))
@@ -129,7 +130,217 @@ def remap_kinsect(src_fv3,ra,destinations,default_kinsect):
   return destinations[src_fv3]
  return default_kinsect
 
-def merge(a,x,b,y,sid,eb,wear=False):
+def realign_rsz(buf,start,end,str_replacements):
+ out=bytearray(buf[:start])
+ def pad(align):
+  r=(-len(out))&(align-1)
+  if r:out.extend(b'\x00'*r)
+ def emit_obj(i):
+  n=u(buf,i)
+  out.extend(buf[i:i+8]);i+=8
+  for _ in range(n):
+   fs=i
+   _,t=struct.unpack_from('<2I',buf,i)
+   out.extend(buf[i:i+8]);i+=8
+   i=emit_val(i,t,fs)
+   pad(4);i=(i+3)&-4
+  return i
+ def emit_val(i,t,fs=None):
+  if t==17:return emit_obj(i)
+  if t==4294967295:
+   et,es,cnt,_=struct.unpack_from('<4I',buf,i)
+   out.extend(buf[i:i+16]);i+=16
+   if et in (17,15):
+    if cnt>0 and i+4<=end and u(buf,i)==0xffeeffee:
+     hdr=4+4*cnt
+     out.extend(buf[i:i+hdr]);i+=hdr
+    for _ in range(cnt):
+     i=emit_val(i,et,None)
+     pad(4);i=(i+3)&-4
+   else:
+    if es in (8,16):
+     i=(i+es-1)&-es
+     pad(es)
+    nbytes=es*cnt
+    out.extend(buf[i:i+nbytes]);i+=nbytes
+  elif t==15:
+   cc=u(buf,i);old_end=i+4+2*cc
+   if fs in str_replacements:
+    txt=str_replacements[fs]
+    out.extend(struct.pack('<I',len(txt)))
+    out.extend(txt.encode('utf-16le'))
+   else:
+    out.extend(buf[i:old_end])
+   i=old_end
+  else:
+   size=u(buf,i)
+   out.extend(buf[i:i+4]);i+=4
+   if size in (8,16):
+    i=(i+size-1)&-size
+    pad(size)
+   out.extend(buf[i:i+size]);i+=size
+  return i
+ pos=emit_obj(start)
+ assert pos==end,(pos,end)
+ new_eb=len(out)
+ out.extend(buf[end:])
+ return bytes(out),new_eb
+
+RETAIL_OUTER_ARMOR_STRIDE=am.RETAIL_SERIES_MAX*am.PARTS
+BETA_OUTER_ARMOR_STRIDE=am.BETA_SERIES_MAX*am.PARTS
+
+def mandrake_decode(buf,off):
+ v,m=struct.unpack_from('<2q',buf,off)
+ return v//m if m>0 and v>=0 and v%m==0 else None
+
+def remap_outer_armor_bit(bit,valid_gear):
+ if bit<0:return None
+ gender,series,part=am.split(bit,am.RETAIL_SERIES_MAX)
+ if gender not in (0,1) or not (0<=series<am.BETA_SERIES_MAX):return None
+ if (0,series,part) in valid_gear or (1,series,part) in valid_gear:
+  return am.join(gender,series,part,am.BETA_SERIES_MAX)
+ return None
+
+def read_rsz_str(buf,field_tuple):
+ s=field_tuple[0];cc=u(buf,s+8)
+ return buf[s+12:s+12+2*cc].decode('utf-16le')
+
+def iter_obj_array(buf,parent,key):
+ s,e,t=parent[key]
+ assert t==4294967295 and u(buf,s+8)==17
+ pos=s+24
+ for idx in range(u(buf,s+16)):
+  pe,d=obj(buf,pos)
+  yield idx,pos,pe,d
+  pos=pe
+ assert pos==e
+
+def field_payload(buf,s,t):
+ if t==4294967295:
+  et,es,cnt,_=struct.unpack_from('<4I',buf,s+8)
+  off=s+24
+  if es in (8,16) and et not in (17,15):off=(off+es-1)&-es
+  return off,es*cnt
+ size=u(buf,s+8)
+ if t==15:size*=2
+ off=(s+12+size-1)&-size if t!=15 and size in (8,16) else s+12
+ return off,size
+
+def same_rsz_field(b1,f1,b2,f2):
+ s1,e1,t=f1;s2,e2,t2=f2
+ if t!=t2:return False
+ if (s1&15)==(s2&15) and e1-s1==e2-s2:
+  return b1[s1:e1]==b2[s2:e2]
+ if t==17:
+  d1=obj(b1,s1+8)[1];d2=obj(b2,s2+8)[1]
+  if b1[s1:s1+16]!=b2[s2:s2+16] or list(d1)!=list(d2):return False
+  return all(same_rsz_field(b1,d1[k],b2,d2[k]) for k in d1)
+ if t==4294967295:
+  if b1[s1:s1+24]!=b2[s2:s2+24]:return False
+  et,_,cnt,_=struct.unpack_from('<4I',b1,s1+8)
+  if et==17:
+   p1=s1+24;p2=s2+24
+   if cnt>0 and u(b1,p1)==0xffeeffee:
+    hdr=4+4*cnt
+    if b1[p1:p1+hdr]!=b2[p2:p2+hdr]:return False
+    p1+=hdr;p2+=hdr
+   for _ in range(cnt):
+    pe1,d1=obj(b1,p1);pe2,d2=obj(b2,p2)
+    if b1[p1:p1+8]!=b2[p2:p2+8] or list(d1)!=list(d2):return False
+    if not all(same_rsz_field(b1,d1[k],b2,d2[k]) for k in d1):return False
+    p1,p2=pe1,pe2
+   return p1==e1 and p2==e2
+  if et==15:
+   p1=s1+24;p2=s2+24
+   if cnt>0 and u(b1,p1)==0xffeeffee:
+    hdr=4+4*cnt
+    if b1[p1:p1+hdr]!=b2[p2:p2+hdr]:return False
+    p1+=hdr;p2+=hdr
+   for _ in range(cnt):
+    c1=u(b1,p1);c2=u(b2,p2)
+    if c1!=c2 or b1[p1+4:p1+4+2*c1]!=b2[p2+4:p2+4+2*c2]:return False
+    p1=(p1+4+2*c1+3)&-4;p2=(p2+4+2*c2+3)&-4
+   return True
+ off1,n1=field_payload(b1,s1,t);off2,n2=field_payload(b2,s2,t)
+ return b1[s1:s1+12]==b2[s2:s2+12] and n1==n2 and b1[off1:off1+n1]==b2[off2:off2+n2]
+
+def copy_struct_preserve_ver(src_buf,src_dict,dst_buf,dst_dict,put,skip_keys=()):
+ for k,(ds,de,dt) in dst_dict.items():
+  if k in skip_keys or k not in src_dict or dt in (9,15):continue
+  ss,se,st=src_dict[k]
+  if st!=dt:continue
+  if dt==17:
+   copy_struct_preserve_ver(src_buf,obj(src_buf,ss+8)[1],dst_buf,obj(dst_buf,ds+8)[1],put)
+  elif dt==4294967295:
+   et,es,cnt,_=struct.unpack_from('<4I',dst_buf,ds+8)
+   if src_buf[ss+8:ss+24]!=dst_buf[ds+8:ds+24]:continue
+   if et==17:
+    sp=ss+24;dp=ds+24
+    for _ in range(cnt):
+     spe,sd=obj(src_buf,sp);dpe,dd=obj(dst_buf,dp)
+     copy_struct_preserve_ver(src_buf,sd,dst_buf,dd,put)
+     sp,dp=spe,dpe
+   elif et!=15:
+    soff,sn=field_payload(src_buf,ss,st);doff,dn=field_payload(dst_buf,ds,dt)
+    assert sn==dn
+    if src_buf[soff:soff+sn]!=dst_buf[doff:doff+dn]:put(doff,src_buf[soff:soff+sn])
+  else:
+   soff,sn=field_payload(src_buf,ss,st);doff,dn=field_payload(dst_buf,ds,dt)
+   if sn==dn and src_buf[soff:soff+sn]!=dst_buf[doff:doff+dn]:
+    put(doff,src_buf[soff:soff+sn])
+
+def read_bitset(buf,parent,key):
+ sf=sub(buf,parent,key) if isinstance(key,str) else obj(buf,parent[key][0]+8)[1]
+ arr_s=sf[0x861ab707][0]
+ cnt=u(buf,arr_s+16)
+ max_elem=u(buf,sf[0xb8190ec9][0]+12)
+ return arr_s+24,cnt*4,max_elem
+
+def or_bitset(src_buf,src_off,src_max,dst_q,dst_off,dst_max,put):
+ limit=min(src_max,dst_max)
+ added=0
+ for bit in range(limit):
+  if (src_buf[src_off+bit//8]>>(bit%8))&1:
+   idx=dst_off+bit//8;mask=1<<(bit%8)
+   if not dst_q[idx]&mask:
+    put(idx,bytes([dst_q[idx]|mask]))
+    added+=1
+ return added
+
+def sanitize_outer_armor_5parts(buf,struct_dict,valid_gear):
+ arr=struct_dict[0xe4e90083]
+ out=[]
+ for part,_,_,el in iter_obj_array(buf,{0xe4e90083:arr},0xe4e90083):
+  ser=struct.unpack_from('<i',buf,el[0xa56fd06b][0]+12)[0]
+  gen=struct.unpack_from('<i',buf,el[0x99affde8][0]+12)[0]
+  if gen!=-1 and ser!=0 and (0,ser,part) not in valid_gear and (1,ser,part) not in valid_gear:
+   ser,gen=0,-1
+  out.append((ser,gen))
+ return out
+
+def apply_outer_armor_5parts(dst_buf,dst_dict,parts,put):
+ arr=dst_dict[0xe4e90083]
+ for part,_,_,el in iter_obj_array(dst_buf,{0xe4e90083:arr},0xe4e90083):
+  ser,gen=parts[part]
+  put(el[0xa56fd06b][0]+12,struct.pack('<i',ser))
+  put(el[0x99affde8][0]+12,struct.pack('<i',gen))
+
+def clean_pouch_tuples(buf,arr_field,valid_items):
+ out=[]
+ for _,_,_,el in iter_obj_array(buf,{0:arr_field},0):
+  iid=u(buf,el[0xddf90b11][0]+12)
+  num=u(buf,el[0x620075e0][0]+12)
+  if iid==0 or num==0 or iid not in valid_items:out.append((0,0))
+  else:out.append((iid,num))
+ return out
+
+def write_pouch_tuples(dst_buf,arr_field,tuples,put):
+ for idx,_,_,el in iter_obj_array(dst_buf,{0:arr_field},0):
+  iid,num=tuples[idx]
+  put(el[0xddf90b11][0]+12,struct.pack('<I',iid))
+  put(el[0x620075e0][0]+12,struct.pack('<I',num))
+
+def merge(a,x,b,y,sid,eb,wear=False,sync_all=False):
  ra=eq(a,x);rb=eq(b,y)
  assert len(ra)==2400 and len(rb)==10000
  skips=Counter()
@@ -186,6 +397,10 @@ def merge(a,x,b,y,sid,eb,wear=False):
  def val(buf,m,k):
   i,n=field(buf,m,k);return buf[i:i+n]
  def bug(buf,m):return int.from_bytes(val(buf,m,'FreeVal3'),'little',signed=True)
+ str_replacements={}
+ touched_top=set()
+ touched_equip={h('_EquipBox'),h('_AccessoryBox')}
+ touched_item={h('_BoxItem'),h('_ItemFoundFlag')}
  basic=['Category_Gender','FreeVal0','FreeVal1','FreeVal2','BonusByCreating','BonusByGrinding','GrindingNum','BowgunCustomizeId','EquipmentAccessoryIdArray','FreeVal3','FreeVal4','FreeVal5']
  def entry(m):return int.from_bytes(val(b,m,'EntryNum'),'little')
  serial=max(entry(m) for *_,m in rb)
@@ -247,6 +462,252 @@ def merge(a,x,b,y,sid,eb,wear=False):
     repaired[ii]=default_kinsect
     skips['repaired_glaives']+=1
 
+ if h('_BasicData') in x and h('_BasicData') in y:
+  bdr=sub(a,x,'_BasicData');bdb=sub(b,y,'_BasicData')
+  for kh,label in ((0xc72b4068,'zenny'),(h('Point'),'point')):
+   if kh in bdr and kh in bdb:
+    off_r=(bdr[kh][0]+12+15)&-16;off_b=(bdb[kh][0]+12+15)&-16
+    rv=mandrake_decode(a,off_r);bv=mandrake_decode(b,off_b)
+    if rv is not None and bv is not None and rv>bv:
+     bet_m=struct.unpack_from('<2q',b,off_b)[1]
+     put(off_b,struct.pack('<2q',rv*bet_m,bet_m))
+     skips[label+'_from']=bv;skips[label+'_to']=rv
+     touched_top.add(h('_BasicData'))
+
+ eq_r=sub(a,x,'_Equip');eq_b=sub(b,y,'_Equip')
+ if h('_ArtianPartsBox') in eq_r and h('_ArtianPartsBox') in eq_b:
+  art_keys=(h('Type_FixedId'),h('Performance_FixedId'),h('Rare_FixedId'),h('Bonus_FixedId'))
+  def art_key(buf,el):return tuple(u(buf,el[k][0]+12) for k in art_keys)
+  art_stock={};art_free=[]
+  for idx,_,_,el in iter_obj_array(b,eq_b,h('_ArtianPartsBox')):
+   num=u(b,el[h('Num')][0]+12)
+   if num>0:art_stock[art_key(b,el)]=(idx,num,el)
+   else:art_free.append((idx,el))
+  art_iter=iter(art_free)
+  for _,_,_,el in iter_obj_array(a,eq_r,h('_ArtianPartsBox')):
+   num=u(a,el[h('Num')][0]+12)
+   if num==0:continue
+   ak=art_key(a,el)
+   if ak in art_stock:
+    _,old_num,bel=art_stock[ak]
+    if num>old_num:
+     put(bel[h('Num')][0]+12,struct.pack('<I',num))
+     art_stock[ak]=(_,num,bel)
+     skips['artian_inc']+=1
+     touched_equip.add(h('_ArtianPartsBox'))
+   else:
+    slot_free=next(art_iter,None)
+    if slot_free is None:skips['full']+=1;continue
+    dst_idx,bel=slot_free
+    copy_struct_preserve_ver(a,el,b,bel,put)
+    art_stock[ak]=(dst_idx,num,bel)
+    skips['artian_new']+=1
+    touched_equip.add(h('_ArtianPartsBox'))
+
+ if h('_ArtianCreateCount') in eq_r and h('_ArtianCreateCount') in eq_b:
+  sr,er,tr_t=eq_r[h('_ArtianCreateCount')];sb_,eb_,tb_t=eq_b[h('_ArtianCreateCount')]
+  if tr_t==tb_t==4294967295 and er-sr==eb_-sb_ and a[sr+8:sr+24]==b[sb_+8:sb_+24]:
+   cnt=u(b,sb_+16);changed_ac=False
+   for idx in range(cnt):
+    rv=u(a,sr+24+idx*4);bv=u(b,sb_+24+idx*4)
+    if rv>bv:put(sb_+24+idx*4,struct.pack('<I',rv));changed_ac=True
+   if changed_ac:touched_equip.add(h('_ArtianCreateCount'))
+
+ if h('_OuterArmorFlags') in eq_r and h('_OuterArmorFlags') in eq_b:
+  roa_off,roa_len,roa_max=read_bitset(a,eq_r,'_OuterArmorFlags')
+  boa_off,boa_len,boa_max=read_bitset(b,eq_b,'_OuterArmorFlags')
+  rbits=am.bits_of(a[roa_off:roa_off+roa_len],roa_max)
+  mapped=am.remap_bits(rbits,am.RETAIL_SERIES_MAX,am.BETA_SERIES_MAX,min(boa_max,boa_len*8),valid=lambda _g,s,p:(0,s,p) in gear or (1,s,p) in gear)
+  oa_added=0
+  for bbit in sorted(mapped):
+   idx=boa_off+bbit//8;mask=1<<(bbit%8)
+   if not q[idx]&mask:
+    put(idx,bytes([q[idx]|mask]))
+    oa_added+=1
+  if oa_added:
+   skips['outer_armor_bits']=oa_added
+   touched_equip.add(h('_OuterArmorFlags'))
+
+ if h('_OuterWeaponFlagParam') in eq_r and h('_OuterWeaponFlagParam') in eq_b:
+  rwp=sub(a,eq_r,'_OuterWeaponFlagParam');bwp=sub(b,eq_b,'_OuterWeaponFlagParam')
+  ow_added=0
+  for wk,(ws,_,wt) in bwp.items():
+   if wt==17 and wk in rwp and rwp[wk][2]==17:
+    roff,_,rmax=read_bitset(a,rwp,wk);boff,_,bmax=read_bitset(b,bwp,wk)
+    ow_added+=or_bitset(a,roff,rmax,q,boff,bmax,put)
+  if ow_added:
+   skips['outer_weapon_bits']=ow_added
+   touched_equip.add(h('_OuterWeaponFlagParam'))
+
+ if h('_EquipMySet') in eq_r and h('_EquipMySet') in eq_b:
+  em_keys=set();em_free=[];gauntlet_tpl=None
+  for idx,_,_,el in iter_obj_array(b,eq_b,h('_EquipMySet')):
+   mp=obj(b,el[h('_MysetParam')][0]+8)[1]
+   is_empty=struct.unpack_from('<H',b,mp[h('IsEmpty')][0]+12)[0]
+   ei=obj(b,mp[h('_EquipIndex')][0]+8)[1]
+   idxs=struct.unpack_from('<15i',b,ei[h('Index')][0]+24)
+   if is_empty==0:
+    em_keys.add((read_rsz_str(b,mp[h('MysetName')]),idxs[:8]))
+    if gauntlet_tpl is None and idxs[10]==4999:
+     works=list(iter_obj_array(b,el,h('_MysetEquipWork')))
+     if not struct.unpack_from('<H',b,works[10][3][h('IsNone')][0]+12)[0]:
+      gauntlet_tpl=works[10][3]
+   else:
+    em_free.append(el)
+  em_iter=iter(em_free)
+  scalar_work=('FreeVal0','FreeVal1','Category','IsNone','GenderType','InsectId','InsectEquipId')
+  for _,_,_,el in iter_obj_array(a,eq_r,h('_EquipMySet')):
+   mp=obj(a,el[h('_MysetParam')][0]+8)[1]
+   if struct.unpack_from('<H',a,mp[h('IsEmpty')][0]+12)[0]!=0:continue
+   ei=obj(a,mp[h('_EquipIndex')][0]+8)[1]
+   src_idxs=struct.unpack_from('<15i',a,ei[h('Index')][0]+24)
+   remapped=[];bad=False
+   for p_idx in range(8):
+    si=src_idxs[p_idx]
+    if si==-1:remapped.append(-1);continue
+    if si not in destinations or not 0<=destinations[si]<4999:bad=True;break
+    remapped.append(destinations[si])
+   rworks=list(iter_obj_array(a,el,h('_MysetEquipWork')))
+   fixed_insects={}
+   if not bad:
+    for p_idx in range(8):
+     _,_,_,rw=rworks[p_idx]
+     ac_s,ac_e,ac_t=rw[h('EquipmentAccessoryIdArray')]
+     ac_cnt=u(a,ac_s+16)
+     acs=struct.unpack_from(f'<{ac_cnt}h',a,ac_s+24)
+     if any(dec!=-1 and dec not in access for dec in acs):bad=True;break
+     if p_idx in (0,7) and not struct.unpack_from('<H',a,rw[h('IsNone')][0]+12)[0]:
+      if a[rw[h('Category')][0]+12]==1 and u(a,rw[h('FreeVal0')][0]+12)==10:
+       ieq=struct.unpack_from('<h',a,rw[h('InsectEquipId')][0]+12)[0]
+       new_ieq=remap_kinsect(ieq,ra,destinations,default_kinsect)
+       if new_ieq is None:bad=True;break
+       fixed_insects[p_idx]=new_ieq
+   if bad:skips['equip_myset_skip']+=1;continue
+   name=read_rsz_str(a,mp[h('MysetName')])
+   sig_key=(name,tuple(remapped))
+   if sig_key in em_keys:continue
+   bel=next(em_iter,None)
+   if bel is None:skips['full']+=1;break
+   bmp=obj(b,bel[h('_MysetParam')][0]+8)[1]
+   bei=obj(b,bmp[h('_EquipIndex')][0]+8)[1]
+   full_idxs=tuple(remapped)+(-1,-1,4999 if gauntlet_tpl else -1,-1,-1,-1,-1)
+   put(bei[h('Index')][0]+24,struct.pack('<15i',*full_idxs))
+   put(bmp[h('IsEmpty')][0]+12,b'\x00\x00')
+   if name!=read_rsz_str(b,bmp[h('MysetName')]):
+    str_replacements[bmp[h('MysetName')][0]]=name
+   bworks=list(iter_obj_array(b,bel,h('_MysetEquipWork')))
+   for p_idx in range(8):
+    _,_,_,rw=rworks[p_idx];_,_,_,bw=bworks[p_idx]
+    for fn in scalar_work:
+     if fn=='InsectEquipId' and p_idx in fixed_insects:
+      put(bw[h(fn)][0]+12,struct.pack('<h',fixed_insects[p_idx]))
+     else:
+      soff,sn=field_payload(a,rw[h(fn)][0],rw[h(fn)][2]);doff,dn=field_payload(b,bw[h(fn)][0],bw[h(fn)][2])
+      assert sn==dn
+      put(doff,a[soff:soff+sn])
+    for afn in ('EquipmentAccessoryIdArray','BowgunCustomizeId'):
+     soff,sn=field_payload(a,rw[h(afn)][0],rw[h(afn)][2]);doff,dn=field_payload(b,bw[h(afn)][0],bw[h(afn)][2])
+     put(doff,a[soff:soff+min(sn,dn)])
+   if gauntlet_tpl:
+    copy_struct_preserve_ver(b,gauntlet_tpl,b,bworks[10][3],put)
+   copy_struct_preserve_ver(a,obj(a,el[h('_ArmorPigment')][0]+8)[1],b,obj(b,bel[h('_ArmorPigment')][0]+8)[1],put)
+   em_keys.add(sig_key)
+   skips['equip_myset']+=1
+   touched_equip.add(h('_EquipMySet'))
+
+ def struct_sig(buf,d,allowed_keys=None):
+  out=[]
+  for k,(s,e,t) in d.items():
+   if (allowed_keys is not None and k not in allowed_keys) or t in (9,15):continue
+   if t==17:out.append((k,struct_sig(buf,obj(buf,s+8)[1])))
+   elif t==4294967295:
+    et,es,cnt,_=struct.unpack_from('<4I',buf,s+8)
+    if et==17:
+     elems=[];p=s+24
+     for _ in range(cnt):pe,ed=obj(buf,p);elems.append(struct_sig(buf,ed));p=pe
+     out.append((k,tuple(elems)))
+    elif et!=15:
+     off,n=field_payload(buf,s,t);out.append((k,bytes(buf[off:off+n])))
+   else:
+    off,n=field_payload(buf,s,t);out.append((k,bytes(buf[off:off+n])))
+  return tuple(out)
+
+ if h('_AppearanceMySet') in eq_r and h('_AppearanceMySet') in eq_b:
+  app_shared=(0xfb56d596,h('_ArmorPigment'),h('_EquipVisible'),h('_CharmEquipped'),0x6724876a,0x922bf6b3,0x42f2cfe1,0xe28ddbf5,0x159260c8)
+  app_other=tuple(k for k in app_shared if k!=0xfb56d596)
+  def app_sig(buf,el):
+   mp=obj(buf,el[h('_MysetParam')][0]+8)[1]
+   outer=obj(buf,el[0xfb56d596][0]+8)[1]
+   return (read_rsz_str(buf,mp[h('MysetName')]),tuple(sanitize_outer_armor_5parts(buf,outer,gear)),struct_sig(buf,el,app_other))
+  am_keys=set();am_free=[]
+  for _,_,_,el in iter_obj_array(b,eq_b,h('_AppearanceMySet')):
+   mp=obj(b,el[h('_MysetParam')][0]+8)[1]
+   if struct.unpack_from('<H',b,mp[h('IsEmpty')][0]+12)[0]==0:am_keys.add(app_sig(b,el))
+   else:am_free.append(el)
+  am_iter=iter(am_free)
+  for _,_,_,el in iter_obj_array(a,eq_r,h('_AppearanceMySet')):
+   mp=obj(a,el[h('_MysetParam')][0]+8)[1]
+   if struct.unpack_from('<H',a,mp[h('IsEmpty')][0]+12)[0]!=0:continue
+   sig_key=app_sig(a,el)
+   if sig_key in am_keys:continue
+   bel=next(am_iter,None)
+   if bel is None:skips['full']+=1;break
+   copy_struct_preserve_ver(a,el,b,bel,put,skip_keys=tuple(k for k in bel if k not in app_shared))
+   r_outer=obj(a,el[0xfb56d596][0]+8)[1];b_outer=obj(b,bel[0xfb56d596][0]+8)[1]
+   apply_outer_armor_5parts(b,b_outer,sanitize_outer_armor_5parts(a,r_outer,gear),put)
+   bmp=obj(b,bel[h('_MysetParam')][0]+8)[1]
+   copy_struct_preserve_ver(a,obj(a,mp[h('_EquipIndex')][0]+8)[1],b,obj(b,bmp[h('_EquipIndex')][0]+8)[1],put)
+   put(bmp[h('IsEmpty')][0]+12,b'\x00\x00')
+   if sig_key[0]!=read_rsz_str(b,bmp[h('MysetName')]):
+    str_replacements[bmp[h('MysetName')][0]]=sig_key[0]
+   am_keys.add(sig_key)
+   skips['appearance_myset']+=1
+   touched_equip.add(h('_AppearanceMySet'))
+
+ if h('_ItemMySet') in x and h('_ItemMySet') in y:
+  im_r=sub(a,x,'_ItemMySet');im_b=sub(b,y,'_ItemMySet')
+  if h('_Data') in im_r and h('_Data') in im_b:
+   def im_sig(buf,el):
+    return (read_rsz_str(buf,el[h('Name')]),tuple(clean_pouch_tuples(buf,el[h('_PouchItem')],items)))
+   im_keys=set();im_free=[]
+   for _,_,_,el in iter_obj_array(b,im_b,h('_Data')):
+    nm=read_rsz_str(b,el[h('Name')])
+    if nm:im_keys.add(im_sig(b,el))
+    else:im_free.append(el)
+   im_iter=iter(im_free)
+   for _,_,_,el in iter_obj_array(a,im_r,h('_Data')):
+    sig_key=im_sig(a,el)
+    if not sig_key[0] or sig_key in im_keys:continue
+    bel=next(im_iter,None)
+    if bel is None:skips['full']+=1;break
+    write_pouch_tuples(b,bel[h('_PouchItem')],clean_pouch_tuples(a,el[h('_PouchItem')],items),put)
+    copy_struct_preserve_ver(a,obj(a,el[h('_FixItemVisibleFlag')][0]+8)[1],b,obj(b,bel[h('_FixItemVisibleFlag')][0]+8)[1],put)
+    str_replacements[bel[h('Name')][0]]=sig_key[0]
+    im_keys.add(sig_key)
+    skips['item_myset']+=1
+    touched_top.add(h('_ItemMySet'))
+
+ if h('_CustomShortcutMySet') in x and h('_CustomShortcutMySet') in y:
+  cs_r=sub(a,x,'_CustomShortcutMySet');cs_b=sub(b,y,'_CustomShortcutMySet')
+  if h('_Datas') in cs_r and h('_Datas') in cs_b:
+   cs_keys=set();cs_free=[]
+   cs_shared=(h('_Items'),h('_Symbol'))
+   def cs_sig(buf,el):return (read_rsz_str(buf,el[h('Name')]),struct_sig(buf,el,cs_shared))
+   for _,_,_,el in iter_obj_array(b,cs_b,h('_Datas')):
+    if read_rsz_str(b,el[h('Name')]):cs_keys.add(cs_sig(b,el))
+    else:cs_free.append(el)
+   cs_iter=iter(cs_free)
+   for _,_,_,el in iter_obj_array(a,cs_r,h('_Datas')):
+    sig_key=cs_sig(a,el)
+    if not read_rsz_str(a,el[h('Name')]) or sig_key in cs_keys:continue
+    bel=next(cs_iter,None)
+    if bel is None:skips['full']+=1;break
+    copy_struct_preserve_ver(a,el,b,bel,put,skip_keys=tuple(k for k in bel if k not in cs_shared))
+    str_replacements[bel[h('Name')][0]]=sig_key[0]
+    cs_keys.add(sig_key)
+    skips['shortcut_myset']+=1
+    touched_top.add(h('_CustomShortcutMySet'))
+
  def plan_glaives(hands):
   # Match both hands before assigning fallbacks. Never rebind an existing Beta weapon.
   if not hands:return destinations,{}
@@ -273,42 +734,90 @@ def merge(a,x,b,y,sid,eb,wear=False):
      break
   return {**destinations,**chosen},expected
 
- if wear:
+ effective_wear=wear or sync_all
+ if effective_wear:
   _,source_indices=worn_indices(a,x)
   index_offset,original=worn_indices(b,y)
   hands=[(label,source_indices[i]) for i,label in ((0,'主武器'),(7,'副武器'))
          if 0<=source_indices[i]<len(ra) and ra[source_indices[i]][1:3]==(13,10)]
   if hands and default_kinsect is None:
    print('没有可用猎虫，已改为仅合并库存并保留 Beta 当前穿戴。请进入游戏后自行换装。')
-   wear=False
- if wear:
+   effective_wear=False
+ if effective_wear:
   wear_map,expected_bugs=plan_glaives(hands)
   planned=plan_worn(source_indices,ra,wear_map)
   put(index_offset,struct.pack('<8i',*planned))
-  print('将同步主副武器、五件防具和护石，保留 Beta 增幅装备和预设。')
+  touched_equip.add(h('_EquipIndex'))
+  print('将同步主副武器、五件防具和护石，保留 Beta 增幅装备和随从装备。')
+
+ if sync_all:
+  for efk in ('_OuterArmorCurrent','OuterMainWeaponCurrent','OuterReserveWeaponCurrent','_ArmorPigment','_EquipVisible','_CharmEquipped'):
+   kh=h(efk)
+   if kh in eq_r and kh in eq_b:
+    pre_q=bytes(q[eq_b[kh][0]:eq_b[kh][1]])
+    if efk=='_OuterArmorCurrent':
+     r_oac=obj(a,eq_r[kh][0]+8)[1];b_oac=obj(b,eq_b[kh][0]+8)[1]
+     copy_struct_preserve_ver(a,r_oac,b,b_oac,put,skip_keys=(0xe4e90083,))
+     apply_outer_armor_5parts(b,b_oac,sanitize_outer_armor_5parts(a,r_oac,gear),put)
+    else:
+     copy_struct_preserve_ver(a,{kh:eq_r[kh]},b,{kh:eq_b[kh]},put)
+    if bytes(q[eq_b[kh][0]:eq_b[kh][1]])!=pre_q:touched_equip.add(kh)
+  if h('_Item') in x and h('_Item') in y:
+   it_r=sub(a,x,'_Item');it_b=sub(b,y,'_Item')
+   for itfk in ('_PouchItem','_PouchShell','ShellOrder','BowBottleOrder','_FixItemVisibleFlag','_ShortcutPallet'):
+    kh=h(itfk)
+    if kh in it_r and kh in it_b:
+     pre_q=bytes(q[it_b[kh][0]:it_b[kh][1]])
+     if itfk=='_PouchItem':
+      write_pouch_tuples(b,it_b[kh],clean_pouch_tuples(a,it_r[kh],items),put)
+     else:
+      copy_struct_preserve_ver(a,{kh:it_r[kh]},b,{kh:it_b[kh]},put)
+     if bytes(q[it_b[kh][0]:it_b[kh][1]])!=pre_q:touched_item.add(kh)
+  for tfk in ('_ItemRecipe','_StartMenu'):
+   kh=h(tfk)
+   if kh in x and kh in y:
+    pre_q=bytes(q[y[kh][0]:y[kh][1]])
+    copy_struct_preserve_ver(a,{kh:x[kh]},b,{kh:y[kh]},put)
+    if bytes(q[y[kh][0]:y[kh][1]])!=pre_q:touched_top.add(kh)
+  skips['sync_all_applied']=1
+
+ final_plain,new_eb=realign_rsz(bytes(q),4,eb,str_replacements) if str_replacements else (bytes(q),eb)
 
  def verify(raw):
-  p= sc.unpack_save(raw,sid)
-  assert p==q and len(p)==len(b)
-  if wear:
-   assert worn_indices(p,y)==(index_offset,planned+original[8:])
-  assert obj(p,4)==(eb,y)
-  assert p[eb:]==b[eb:]
-  for k,(s,e,t) in y.items():
+  p=sc.unpack_save(raw,sid)
+  assert p==final_plain
+  parsed_eb,y2=obj(p,4)
+  assert parsed_eb==new_eb and p[new_eb:]==b[eb:]
+  if effective_wear:
+   _,p_worn=worn_indices(p,y2)
+   assert p_worn==planned+original[8:]
+  for k,(s1,e1,t1) in y.items():
+   s2,e2,t2=y2[k]
+   assert t1==t2
    if k==h('_Mission'):
     stop=start+len(flags)
-    assert s<=start<stop<=e
-    assert p[s:e]==b[s:start]+flags+b[stop:e]
-   elif k not in [h('_Equip'),h('_Item')]:assert p[s:e]==b[s:e]
-  for k,changed in [('_Equip',['_EquipBox','_AccessoryBox']),('_Item',['_BoxItem','_ItemFoundFlag'])]:
-   a1=sub(b,y,k);a2=sub(p,y,k)
-   assert a1==a2
-   for code,(s,e,t) in a1.items():
-    if wear and k=='_Equip' and code==h('_EquipIndex'):
-     assert p[s:index_offset]==b[s:index_offset] and p[index_offset+32:e]==b[index_offset+32:e]
-    elif code not in map(h,changed):assert p[s:e]==b[s:e]
-  rc=eq(p,y);modified={j:i for i,j,cat in records}
-  if wear:
+    assert s1<=start<stop<=e1
+    m1=sub(b,y,'_Mission');m2=sub(p,y2,'_Mission')
+    assert list(m1)==list(m2)
+    for mk in m1:
+     if mk==h('_MissionClearFlag'):
+      assert p[m2[mk][0]:m2[mk][1]]==flags
+     else:
+      assert same_rsz_field(b,m1[mk],p,m2[mk])
+   elif k not in (touched_top|{h('_Equip'),h('_Item')}):
+    assert same_rsz_field(b,(s1,e1,t1),p,(s2,e2,t2))
+  for name,touched in [('_Equip',touched_equip),('_Item',touched_item)]:
+   a1=sub(b,y,name);a2=sub(p,y2,name)
+   assert list(a1)==list(a2)
+   for code,(s1,e1,ct) in a1.items():
+    s2,e2,_=a2[code]
+    if code==h('_EquipIndex') and effective_wear:
+     rel=index_offset-s1
+     assert p[s2:s2+rel]==b[s1:index_offset] and p[s2+rel+32:e2]==b[index_offset+32:e1]
+    elif code not in touched:
+     assert same_rsz_field(b,a1[code],p,a2[code])
+  rc=eq(p,y2);modified={j:i for i,j,cat in records}
+  if effective_wear:
    for dst,index in expected_bugs.items():
     assert bug(p,rc[dst][-1])==index and 0<=index<len(rc) and rc[index][1]==37
    for src,dst in zip(source_indices,planned):
@@ -319,9 +828,12 @@ def merge(a,x,b,y,sid,eb,wear=False):
     if j in repaired:
      fs,fn=field(p,m,'FreeVal3')
      assert fn==4 and int.from_bytes(p[fs:fs+fn],'little',signed=True)==repaired[j]
-     assert p[s:fs]==b[s:fs] and p[fs+fn:e]==b[fs+fn:e]
+     bs=min(i[0] for i in rb[j][-1].values());be=max(i[1] for i in rb[j][-1].values())
+     bfs=field(b,rb[j][-1],'FreeVal3')[0]-bs
+     assert p[s:fs]==b[bs:bs+bfs] and p[fs+fn:e]==b[bs+bfs+fn:be]
     else:
-     assert p[s:e]==b[s:e]
+     bs=min(i[0] for i in rb[j][-1].values());be=max(i[1] for i in rb[j][-1].values())
+     assert p[s:e]==b[bs:be]
    else:
     src=ra[modified[j]][-1]
     for k in basic:
@@ -334,8 +846,8 @@ def merge(a,x,b,y,sid,eb,wear=False):
     assert 0<=fv3<len(rc) and rc[fv3][1]==37
   assert sum(row[1]!=141 for row in rc)==sum(row[1]!=141 for row in rb)+len(modified)
 
- if q==b:return None,stats,records,skips,missing
- raw=sc.pack_save(bytes(q),sid)
+ if final_plain==b:return None,stats,records,skips,missing
+ raw=sc.pack_save(final_plain,sid)
  verify(raw)
  return raw,stats,records,skips,missing
 def choose(label,seq,*,character=False):
@@ -619,18 +1131,27 @@ def run(user,action,backups):
   end,n,d=slot(p,4,211)
   if n:choices.append((f'{filename}  {n}',(filename,p,end,d)))
  n,b,end,y=choose('选择接收装备和道具的 Beta 角色',choices,character=True)
- choice=input('回车保留 Beta 穿戴，输入 WEAR 同步正式版当前穿戴（含空位，保留增幅装备） > ').strip().upper()
- if choice not in ('','WEAR'):
+ choice=input('回车保留 Beta 穿戴，输入 WEAR 同步穿戴，输入 ALL 同步穿戴+当前外观+随身道具与快捷轮盘 > ').strip().upper()
+ if choice not in ('','WEAR','ALL'):
   print('未选择有效模式，已取消。')
   return
  print('正在合并副本并回读验证，请等待预览结果，不要按回车。',flush=True)
- raw,stats,rec,sk,missing=merge(a,x,b,y,sid,end,wear=choice=='WEAR')
+ raw,stats,rec,sk,missing=merge(a,x,b,y,sid,end,wear=choice in ('WEAR','ALL'),sync_all=choice=='ALL')
  print('将补齐装备强化任务完成标记：'+'、'.join(missing) if missing else '装备强化任务完成标记 002170、010115 均已开启。')
  if sk['repaired_glaives']:print(f"已自动修复 {sk['repaired_glaives']} 把现有 Beta 操虫棍的异常猎虫索引。")
  print('新增装备',len(rec),'件，跳过相同装备',sk['duplicate'],'件，无法匹配',sk['gear'],'件')
  for k,title in [('_BoxItem','道具'),('_AccessoryBox','装饰品')]:
   print(title,'新增',stats[k][2],'种，数量提高',stats[k][3],'种，跳过',sk[k],'种')
   if sk[k+'_repeat']:print('正式版',title,'重复记录',sk[k+'_repeat'],'条，同编号按最高数量合并，不累加。')
+ if sk['artian_new'] or sk['artian_inc']:print('机械武器零件 新增',sk['artian_new'],'种，数量提高',sk['artian_inc'],'种')
+ if 'zenny_to' in sk:print('资金提升',sk['zenny_from'],'→',sk['zenny_to'])
+ if 'point_to' in sk:print('公会点数提升',sk['point_from'],'→',sk['point_to'])
+ if sk['outer_armor_bits'] or sk['outer_weapon_bits']:
+  print(f"外观解锁 防具 +{sk['outer_armor_bits']} 项，武器 +{sk['outer_weapon_bits']} 项")
+ if any(sk[k] for k in ('equip_myset','appearance_myset','item_myset','shortcut_myset')) or sk['equip_myset_skip']:
+  print(f"个人组合新增 装备 {sk['equip_myset']}，外观 {sk['appearance_myset']}，道具 {sk['item_myset']}，快捷轮盘 {sk['shortcut_myset']}")
+  if sk['equip_myset_skip']:print('个人组合跳过',sk['equip_myset_skip'],'组（含 Beta 未开放装备或装饰品）。')
+ if sk['sync_all_applied']:print('已同步猎人当前外观装备/染色/可见性、随身道具与快捷轮盘。')
  if sk['full']:print('可用槽位不足，跳过',sk['full'],'条记录。')
  if raw is None:print('无需更新。');return
  print('联机提示：有玩家反馈移植后出现“未到开放时间”，完全退出并重启游戏后可以进入。原因尚未确认。若仍无法进入或加入任务后掉线，建议先备份当前进度，再用选项 2 恢复合并前的 Beta 角色存档。')
@@ -640,7 +1161,7 @@ def run(user,action,backups):
   replace_files(ret,beta,old,{('Beta',n):raw},save,'合并前')
  else:print('已取消，存档未改动。')
 def main():
- print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.5.1')
+ print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.6')
  print('请先退出游戏并等待 Steam 云同步完成。')
  closed()
  print('1 自动查找并预览合并    2 回档    3 立即备份')

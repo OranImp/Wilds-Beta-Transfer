@@ -65,6 +65,27 @@ class RemapTests(unittest.TestCase):
         mapped = m.remap_bits(bits, RETAIL_MAX, BETA_MAX, 5000)
         self.assertEqual(len(mapped), len(bits))
 
+    def test_constants(self):
+        self.assertEqual(m.RETAIL_SERIES_MAX, 241)
+        self.assertEqual(m.BETA_SERIES_MAX, 497)
+
+    def test_remap_bits_whitelist_filter(self):
+        bits = {0, 1, 1205, 1210}
+        mapped = m.remap_bits(bits, m.RETAIL_SERIES_MAX, m.BETA_SERIES_MAX, 5000,
+                              valid=lambda g, s, p: s == 0 and p == 0)
+        self.assertEqual(mapped, {0, 2485})
+
+    def test_remap_bits_rejects_invalid_gender_series_and_negative(self):
+        invalid_bits = {-1, 2 * m.RETAIL_SERIES_MAX * m.PARTS}
+        self.assertEqual(m.remap_bits(invalid_bits, m.RETAIL_SERIES_MAX, m.BETA_SERIES_MAX, 10000), set())
+        # Shrinking BETA -> RETAIL must drop series >= RETAIL_SERIES_MAX instead of spilling into gender=1
+        overflow_series = {m.join(0, m.RETAIL_SERIES_MAX, 0, m.BETA_SERIES_MAX)}
+        self.assertEqual(m.remap_bits(overflow_series, m.BETA_SERIES_MAX, m.RETAIL_SERIES_MAX, 5000), set())
+
+    def test_bits_of_clamps_to_data_bytes(self):
+        data = bytes([0b1010_0001])
+        self.assertEqual(m.bits_of(data, 64), {0, 5, 7})
+
 
 class BitmapTests(unittest.TestCase):
     def test_bits_of(self):

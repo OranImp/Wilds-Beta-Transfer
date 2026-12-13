@@ -9,6 +9,8 @@
 本模块是纯函数、无 I/O，便于在 transfer.py 主流程与单元测试中复用。
 """
 PARTS = 5
+RETAIL_SERIES_MAX = 241
+BETA_SERIES_MAX = 497
 
 
 def split(index, series_max):
@@ -29,14 +31,27 @@ def remap(index, src_max, dst_max):
     return join(gender, series, part, dst_max)
 
 
-def remap_bits(bits, src_max, dst_max, limit):
-    """批量换算并丢弃越界结果（limit 通常是 _MaxElement）。"""
-    return {j for j in (remap(i, src_max, dst_max) for i in bits) if 0 <= j < limit}
+def remap_bits(bits, src_max, dst_max, limit, valid=None):
+    """批量换算并丢弃越界或未命中白名单的结果（limit 通常是 _MaxElement）。"""
+    out = set()
+    for i in bits:
+        if i < 0:
+            continue
+        gender, series, part = split(i, src_max)
+        if gender not in (0, 1) or not (0 <= series < dst_max):
+            continue
+        if valid is not None and not valid(gender, series, part):
+            continue
+        j = join(gender, series, part, dst_max)
+        if 0 <= j < limit:
+            out.add(j)
+    return out
 
 
 def bits_of(data, max_element):
-    """从位图字节解出置位索引集合。"""
-    return {i for i in range(max_element) if data[i // 8] >> (i % 8) & 1}
+    """从位图字节解出置位索引集合（安全截断至实际字节位数）。"""
+    upper = min(max_element, len(data) * 8)
+    return {i for i in range(upper) if data[i // 8] >> (i % 8) & 1}
 
 
 def set_bit(bitmap, index):
