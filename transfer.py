@@ -191,6 +191,8 @@ BETA_OUTER_ARMOR_STRIDE=am.BETA_SERIES_MAX*am.PARTS
 OUTER_WEAPON_FIELDS=('_LongSword','_ShortSword','_TwinSword','_Tachi','_Hammer','_Whistle','_Lance','_GunLance','_SlashAxe','_ChargeAxe','_Rod','_Bow','_HeavyBowgun','_LightBowgun')
 # Beta armorseriesdata.user.3 `_IsOneSet == 1` (series 207 = Demon Prayer Beads α).
 ONE_SET_ARMOR_SERIES=frozenset({207})
+# Beta armorseriesdata_mr.user.3 MR series indices (`Enums_Internal.hpp` AppID 3065170).
+BETA_MR_ARMOR_SERIES=frozenset({383,384,385,386,387})
 
 def mandrake_decode(buf,off):
  v,m=struct.unpack_from('<2q',buf,off)
@@ -363,6 +365,20 @@ def clear_pigment_apply_bits(dst_q,pigment_dict,cleared_parts,put):
    if 0<=part<limit:
     idx=off+part//8;mask=1<<(part%8)
     if dst_q[idx]&mask:put(idx,bytes([dst_q[idx]&~mask]))
+
+def clear_charm_equipped(buf,parent_d,put):
+ kh=h('_CharmEquipped')
+ if kh not in parent_d:return False
+ ce=obj(buf,parent_d[kh][0]+8)[1]
+ changed=False
+ for fn in ('MainCharm','SubCharm'):
+  fh=h(fn)
+  if fh in ce:
+   off=ce[fh][0]+12
+   if struct.unpack_from('<i',buf,off)[0]!=-1:
+    put(off,struct.pack('<i',-1))
+    changed=True
+ return changed
 
 def apply_outer_armor_5parts(dst_buf,dst_dict,parts,put):
  arr=dst_dict[0xe4e90083]
@@ -559,39 +575,68 @@ def merge(a,x,b,y,sid,eb,wear=False,sync_all=False):
     if rv>bv:put(sb_+24+idx*4,struct.pack('<I',rv));changed_ac=True
    if changed_ac:touched_equip.add(h('_ArtianCreateCount'))
 
- if h('_OuterArmorFlags') in eq_r and h('_OuterArmorFlags') in eq_b:
-  roa_off,roa_len,roa_max=read_bitset(a,eq_r,'_OuterArmorFlags')
+ if h('_OuterArmorFlags') in eq_b:
   boa_off,boa_len,boa_max=read_bitset(b,eq_b,'_OuterArmorFlags')
-  rbits=am.bits_of(a[roa_off:roa_off+roa_len],roa_max)
-  mapped=am.remap_bits(rbits,am.RETAIL_SERIES_MAX,am.BETA_SERIES_MAX,min(boa_max,boa_len*8),valid=lambda _g,s,p:(0,s,p) in gear or (1,s,p) in gear)
-  oa_added=0
-  for bbit in sorted(mapped):
-   idx=boa_off+bbit//8;mask=1<<(bbit%8)
-   if not q[idx]&mask:
-    put(idx,bytes([q[idx]|mask]))
-    oa_added+=1
-  if oa_added:
-   skips['outer_armor_bits']=oa_added
+  blimit=min(boa_max,boa_len*8)
+  oa_cleaned=0
+  for bbit in sorted(am.bits_of(b[boa_off:boa_off+boa_len],boa_max)):
+   g,s,_p=am.split(bbit,am.BETA_SERIES_MAX)
+   if g not in (0,1) or (s>=am.RETAIL_SERIES_MAX and s not in BETA_MR_ARMOR_SERIES):
+    idx=boa_off+bbit//8;mask=1<<(bbit%8)
+    put(idx,bytes([q[idx]&~mask]))
+    oa_cleaned+=1
+  if oa_cleaned:
+   skips['outer_armor_cleaned']=oa_cleaned
    touched_equip.add(h('_OuterArmorFlags'))
+  if h('_OuterArmorFlags') in eq_r:
+   roa_off,roa_len,roa_max=read_bitset(a,eq_r,'_OuterArmorFlags')
+   rbits=am.bits_of(a[roa_off:roa_off+roa_len],roa_max)
+   mapped=am.remap_bits(rbits,am.RETAIL_SERIES_MAX,am.BETA_SERIES_MAX,blimit,valid=lambda _g,s,p:(0,s,p) in gear or (1,s,p) in gear)
+   oa_added=0
+   for bbit in sorted(mapped):
+    idx=boa_off+bbit//8;mask=1<<(bbit%8)
+    if not q[idx]&mask:
+     put(idx,bytes([q[idx]|mask]))
+     oa_added+=1
+   if oa_added:
+    skips['outer_armor_bits']=oa_added
+    touched_equip.add(h('_OuterArmorFlags'))
 
- if h('_OuterWeaponFlagParam') in eq_r and h('_OuterWeaponFlagParam') in eq_b:
-  rwp=sub(a,eq_r,'_OuterWeaponFlagParam');bwp=sub(b,eq_b,'_OuterWeaponFlagParam')
-  ow_added=0
+ if h('_OuterWeaponFlagParam') in eq_b:
+  bwp=sub(b,eq_b,'_OuterWeaponFlagParam')
+  rwp=sub(a,eq_r,'_OuterWeaponFlagParam') if h('_OuterWeaponFlagParam') in eq_r else {}
+  ow_added=0;ow_cleaned=0
   for wtype,wfn in enumerate(OUTER_WEAPON_FIELDS):
    wk=h(wfn)
-   if wk in bwp and bwp[wk][2]==17 and wk in rwp and rwp[wk][2]==17:
-    roff,rlen,rmax=read_bitset(a,rwp,wk);boff,blen,bmax=read_bitset(b,bwp,wk)
+   if wk in bwp and bwp[wk][2]==17:
+    boff,blen,bmax=read_bitset(b,bwp,wk)
     blimit=min(bmax,blen*8)
-    for bit in sorted(am.bits_of(a[roff:roff+rlen],rmax)):
+    for bit in sorted(am.bits_of(b[boff:boff+blen],bmax)):
      if not (0<=bit<blimit and (13,wtype,bit) in gear):
-      skips['outer_weapon_skip']+=1;continue
-     idx=boff+bit//8;mask=1<<(bit%8)
-     if not q[idx]&mask:
-      put(idx,bytes([q[idx]|mask]))
-      ow_added+=1
-  if ow_added:
-   skips['outer_weapon_bits']=ow_added
-   touched_equip.add(h('_OuterWeaponFlagParam'))
+      idx=boff+bit//8;mask=1<<(bit%8)
+      put(idx,bytes([q[idx]&~mask]))
+      ow_cleaned+=1
+    if wk in rwp and rwp[wk][2]==17:
+     roff,rlen,rmax=read_bitset(a,rwp,wk)
+     for bit in sorted(am.bits_of(a[roff:roff+rlen],rmax)):
+      if not (0<=bit<blimit and (13,wtype,bit) in gear):
+       skips['outer_weapon_skip']+=1;continue
+      idx=boff+bit//8;mask=1<<(bit%8)
+      if not q[idx]&mask:
+       put(idx,bytes([q[idx]|mask]))
+       ow_added+=1
+  if ow_cleaned:skips['outer_weapon_cleaned']=ow_cleaned
+  if ow_added:skips['outer_weapon_bits']=ow_added
+  if ow_cleaned or ow_added:touched_equip.add(h('_OuterWeaponFlagParam'))
+
+ if clear_charm_equipped(q,eq_b,put):
+  skips['charm_cleaned']+=1
+  touched_equip.add(h('_CharmEquipped'))
+ if h('_AppearanceMySet') in eq_b:
+  for _,_,_,el in iter_obj_array(b,eq_b,h('_AppearanceMySet')):
+   if clear_charm_equipped(q,el,put):
+    skips['charm_cleaned']+=1
+    touched_equip.add(h('_AppearanceMySet'))
 
  if h('_EquipMySet') in eq_r and h('_EquipMySet') in eq_b:
   em_keys=set();em_free=[];gauntlet_tpl=None
@@ -689,7 +734,7 @@ def merge(a,x,b,y,sid,eb,wear=False,sync_all=False):
  if h('_AppearanceMySet') in eq_r and h('_AppearanceMySet') in eq_b:
   # Preserve Beta _CharmEquipped (Beta charm.user.3 has 0 entries) and *_MR weapon flags.
   app_shared=(0xfb56d596,h('_ArmorPigment'),h('_EquipVisible'),0x6724876a,0x922bf6b3,0x42f2cfe1,0xe28ddbf5,0x159260c8)
-  app_other=tuple(k for k in app_shared if k not in (0xfb56d596,h('_ArmorPigment')))
+  app_other=tuple(k for k in app_shared if k not in (0xfb56d596,h('_ArmorPigment'),h('_EquipVisible')))
   def app_pigment_sig(buf,pig_d,cleared):
    ca_s=pig_d[h('ColorA')][0];cb_s=pig_d[h('ColorB')][0]
    _,ca_n=field_payload(buf,ca_s,4294967295);_,cb_n=field_payload(buf,cb_s,4294967295)
@@ -702,11 +747,14 @@ def merge(a,x,b,y,sid,eb,wear=False,sync_all=False):
    mp=obj(buf,el[h('_MysetParam')][0]+8)[1]
    outer=obj(buf,el[0xfb56d596][0]+8)[1]
    ei=obj(buf,mp[h('_EquipIndex')][0]+8)[1]
+   raw_had_armor=any(struct.unpack_from('<i',buf,pel[0x99affde8][0]+12)[0]!=-1 and struct.unpack_from('<i',buf,pel[0xa56fd06b][0]+12)[0]!=0 for _,_,_,pel in iter_obj_array(buf,outer,0xe4e90083))
    san_parts,cleared=sanitize_outer_armor_5parts(buf,outer,gear)
+   all_armor_cleared=raw_had_armor and bool(cleared) and all(p==(0,-1) for p in san_parts)
    raw_eidx=struct.unpack_from('<15i',buf,ei[h('Index')][0]+24)
    san_eidx=sanitize_appearance_equip_index(raw_eidx,gear)
    pig=obj(buf,el[h('_ArmorPigment')][0]+8)[1]
-   return (read_rsz_str(buf,mp[h('MysetName')]),tuple(san_parts),san_eidx,app_pigment_sig(buf,pig,cleared),struct_sig(buf,el,app_other)),san_parts,cleared,san_eidx,raw_eidx!=san_eidx
+   vis_sig=None if all(p==(0,-1) for p in san_parts) else struct_sig(buf,el,(h('_EquipVisible'),))
+   return (read_rsz_str(buf,mp[h('MysetName')]),tuple(san_parts),san_eidx,app_pigment_sig(buf,pig,cleared),vis_sig,struct_sig(buf,el,app_other)),san_parts,cleared,san_eidx,raw_eidx!=san_eidx,all_armor_cleared
   am_keys=set();am_free=[]
   for _,_,_,el in iter_obj_array(b,eq_b,h('_AppearanceMySet')):
    mp=obj(b,el[h('_MysetParam')][0]+8)[1]
@@ -716,13 +764,13 @@ def merge(a,x,b,y,sid,eb,wear=False,sync_all=False):
   for _,_,_,el in iter_obj_array(a,eq_r,h('_AppearanceMySet')):
    mp=obj(a,el[h('_MysetParam')][0]+8)[1]
    if struct.unpack_from('<H',a,mp[h('IsEmpty')][0]+12)[0]!=0:continue
-   sig_key,san_parts,cleared,san_eidx,weapon_removed=app_sig(a,el)
+   sig_key,san_parts,cleared,san_eidx,weapon_removed,all_armor_cleared=app_sig(a,el)
    if (cleared or weapon_removed) and all(p==(0,-1) for p in san_parts) and san_eidx[1]==-1 and san_eidx[3]==-1:
     skips['appearance_myset_skip']+=1;continue
    if sig_key in am_keys:continue
    bel=next(am_iter,None)
    if bel is None:skips['full']+=1;break
-   copy_struct_preserve_ver(a,el,b,bel,put,skip_keys=tuple(k for k in bel if k not in app_shared))
+   copy_struct_preserve_ver(a,el,b,bel,put,skip_keys=tuple(k for k in bel if k not in app_shared or (all_armor_cleared and k==h('_EquipVisible'))))
    b_outer=obj(b,bel[0xfb56d596][0]+8)[1]
    apply_outer_armor_5parts(b,b_outer,san_parts,put)
    clear_pigment_apply_bits(q,obj(b,bel[h('_ArmorPigment')][0]+8)[1],cleared,put)
@@ -1238,6 +1286,10 @@ def run(user,action,backups):
   msg=f"外观解锁 防具 +{sk['outer_armor_bits']} 项，武器 +{sk['outer_weapon_bits']} 项"
   if sk['outer_weapon_skip']:msg+=f"（跳过不兼容武器外观 {sk['outer_weapon_skip']} 项）"
   print(msg)
+ if sk['outer_armor_cleaned'] or sk['outer_weapon_cleaned']:
+  print(f"已清理 Beta 原存档不兼容外观解锁位：防具 {sk['outer_armor_cleaned']} 项，武器 {sk['outer_weapon_cleaned']} 项。")
+ if sk['charm_cleaned']:
+  print(f"已清理 Beta 原存档残留的无效饰物绑定 {sk['charm_cleaned']} 处。")
  if any(sk[k] for k in ('equip_myset','appearance_myset','item_myset','shortcut_myset')) or sk['equip_myset_skip'] or sk['appearance_myset_skip']:
   print(f"个人组合新增 装备 {sk['equip_myset']}，外观 {sk['appearance_myset']}，道具 {sk['item_myset']}，快捷轮盘 {sk['shortcut_myset']}")
   if sk['equip_myset_skip']:print('个人组合跳过',sk['equip_myset_skip'],'组（含 Beta 未开放装备或装饰品）。')
@@ -1255,7 +1307,7 @@ def run(user,action,backups):
   replace_files(ret,beta,old,{('Beta',n):raw},save,'合并前')
  else:print('已取消，存档未改动。')
 def main():
- print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.6.1')
+ print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.6.2')
  print('请先退出游戏并等待 Steam 云同步完成。')
  closed()
  print('1 自动查找并预览合并    2 回档    3 立即备份')

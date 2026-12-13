@@ -2,7 +2,9 @@
 
 将 Steam 正式版《怪物猎人：荒野》的猎人装备、装饰品和道具箱内容合并到同一 Steam 账号下的 Ascendance Beta 角色。适用于 Windows x64。
 
-**[下载 v0.6.1 便携版](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.6.1/Wilds-Beta-Transfer-0.6.1-Win64.zip)** · [版本说明与校验值](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.6.1)
+**[下载 v0.6.2 便携版](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.6.2/Wilds-Beta-Transfer-0.6.2-Win64.zip)** · [版本说明与校验值](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.6.2)
+
+**v0.6.2 原位清理与启动提示**：自动原位清理 Beta 原存档中遗留的错位/不兼容外观解锁位与无效饰物绑定（可直接原位修复 `v0.6` 或旧脚本残留），修复残缺外观组合的 `_EquipVisible` 对称性，并在 `Start.cmd` 加入缺少运行环境时的中文提醒。
 
 **v0.6.1 幻化兼容性修复**：过滤不兼容的武器外观，清除残缺整套外观及对应染色标记，跳过过滤后只剩空位的外观组合，保留 Beta 饰物。游戏内黑屏问题尚未实机验证。
 
@@ -76,7 +78,7 @@
 ## 快速使用
 
 1. 准备正式版存档并在本机保存 Beta 角色，退出游戏，等待 Steam 云同步完成。
-2. 下载 v0.6.1 Win64 压缩包，完整解压到可写目录，双击 **Start.cmd**。GitHub 自动生成的 Source code 包不含 Python 运行环境。
+2. 下载 `Wilds-Beta-Transfer-0.6.2-Win64.zip` 便携版压缩包，**请勿在压缩包内直接双击运行，请先完整解压到普通可写文件夹后再双击 `Start.cmd`**；**请勿下载 GitHub 自动生成的 `Source code` 源码包**（不含 Python 运行环境），请下载 Release 页面的 Win64 便携版压缩包。
 3. 选择操作模式：**3** 立即备份，**2** 回档，**1** 自动查找并预览合并，**4** 导入本地或云存档文件（无需安装正式版）。工具已内置存档编解码，无需联网下载组件，也无需设置代理。
 4. 合并时选本机 Steam 用户，分别选择正式版来源角色和 Beta 目标角色。回车保留 Beta 当前穿戴，输入 **WEAR** 同步当前装备穿戴，输入 **ALL** 额外同步猎人当前外观、随身道具与快捷轮盘。三种方式都会合并库存、个人组合、猎人外观解锁位、机械零件、资金/公会点数并补齐强化标记。预览后输入 **APPLY** 写入，直接回车取消。
 

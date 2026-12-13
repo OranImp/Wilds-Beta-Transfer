@@ -1,7 +1,9 @@
 """Run with python -m unittest -v on Windows. No real saves or network required."""
 import json
 import os
+import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -507,3 +509,274 @@ class V06FeaturesTests(unittest.TestCase):
         off_b, _, _ = app.read_bitset(q, pig_d, '_IsApplyB')
         self.assertEqual(q[off_a] & 0b11111, 0b01001)
         self.assertEqual(q[off_b] & 0b11111, 0b00001)
+
+    def test_clear_charm_equipped(self):
+        def build(main_id, sub_id):
+            ce = struct.pack('<2I', 2, 0x33333333)
+            ce += struct.pack('<2IIi', app.h('MainCharm'), 7, 4, main_id)
+            ce += struct.pack('<2IIi', app.h('SubCharm'), 7, 4, sub_id)
+            buf = bytearray(struct.pack('<2I', app.h('_CharmEquipped'), 17) + ce)
+            return buf, {app.h('_CharmEquipped'): (0, len(buf), 17)}
+
+        q_clean, d_clean = build(-1, -1)
+        writes = []
+        self.assertFalse(app.clear_charm_equipped(q_clean, d_clean, lambda i, v: writes.append((i, v))))
+        self.assertEqual(writes, [])
+
+        q_dirty, d_dirty = build(4, 29)
+        self.assertTrue(app.clear_charm_equipped(q_dirty, d_dirty, lambda i, v: q_dirty.__setitem__(slice(i, i + len(v)), v)))
+        self.assertFalse(app.clear_charm_equipped(q_dirty, d_dirty, lambda i, v: writes.append((i, v))))
+        self.assertEqual(writes, [])
+        ce = app.obj(bytes(q_dirty), 8)[1]
+        self.assertEqual(struct.unpack_from('<i', q_dirty, ce[app.h('MainCharm')][0] + 12)[0], -1)
+        self.assertEqual(struct.unpack_from('<i', q_dirty, ce[app.h('SubCharm')][0] + 12)[0], -1)
+
+
+class HealingAndStartupTests(unittest.TestCase):
+    @staticmethod
+    def _w(*vals):
+        return struct.pack('<' + 'I' * len(vals), *vals)
+
+    @classmethod
+    def _obj(cls, *fields):
+        return cls._w(len(fields), 0) + b''.join(fields)
+
+    @classmethod
+    def _nested(cls, name_or_hash, *fields):
+        kh = name_or_hash if isinstance(name_or_hash, int) else app.h(name_or_hash)
+        return cls._w(kh, 17) + cls._obj(*fields)
+
+    @classmethod
+    def _arr(cls, name_or_hash, kind, size, count, data):
+        kh = name_or_hash if isinstance(name_or_hash, int) else app.h(name_or_hash)
+        return cls._w(kh, 0xffffffff, kind, size, count, 0) + data
+
+    @classmethod
+    def _bitset(cls, name_or_hash, set_bits, max_elem):
+        words_cnt = (max_elem + 31) // 32
+        raw = bytearray(words_cnt * 4)
+        for bit in set_bits:
+            app.am.set_bit(raw, bit)
+        return cls._nested(
+            name_or_hash,
+            cls._arr(0x861ab707, 8, 4, words_cnt, bytes(raw)),
+            cls._w(0xb8190ec9, 7, 4, max_elem),
+        )
+
+    @classmethod
+    def _rstr(cls, name, text):
+        raw = text.encode('utf-16le')
+        pad = (-len(raw)) & 3
+        return cls._w(app.h(name), 15, len(text)) + raw + bytes(pad)
+
+    @classmethod
+    def _outer_armor_struct(cls, name_or_hash, parts):
+        elems = b''.join(
+            cls._obj(
+                struct.pack('<2IIi', 0xa56fd06b, 7, 4, ser),
+                struct.pack('<2IIi', 0x99affde8, 7, 4, gen),
+            )
+            for ser, gen in parts
+        )
+        return cls._nested(name_or_hash, cls._arr(0xe4e90083, 17, 0, len(parts), elems))
+
+    @classmethod
+    def _pigment(cls, apply_a=(), apply_b=()):
+        return cls._nested(
+            '_ArmorPigment',
+            cls._arr('ColorA', 7, 4, 5, bytes(20)),
+            cls._arr('ColorB', 7, 4, 5, bytes(20)),
+            cls._bitset('_IsApplyA', apply_a, 5),
+            cls._bitset('_IsApplyB', apply_b, 5),
+        )
+
+    @classmethod
+    def _app_preset(cls, name, is_empty, eidx, parts, vis_val, apply_a=(), charm=(-1, -1)):
+        mp = cls._nested(
+            '_MysetParam',
+            cls._rstr('MysetName', name),
+            struct.pack('<2IIH2x', app.h('IsEmpty'), 2, 2, is_empty),
+            cls._nested('_EquipIndex', cls._arr('Index', 7, 4, 15, struct.pack('<15i', *eidx))),
+        )
+        ce = cls._nested(
+            '_CharmEquipped',
+            struct.pack('<2IIi', app.h('MainCharm'), 7, 4, charm[0]),
+            struct.pack('<2IIi', app.h('SubCharm'), 7, 4, charm[1]),
+        )
+        return cls._obj(
+            mp,
+            ce,
+            cls._outer_armor_struct(0xfb56d596, parts),
+            cls._pigment(apply_a, ()),
+            cls._w(app.h('_EquipVisible'), 7, 4, vis_val),
+        )
+
+    @classmethod
+    def _equip_slot(cls, cat, kind=0, wid=0):
+        vals = [
+            ('Category_Gender', cat), ('FreeVal0', kind), ('FreeVal1', wid),
+            ('FreeVal2', 0), ('FreeVal3', -1), ('FreeVal4', 0), ('FreeVal5', 0),
+            ('EntryNum', int(cat != 141)), ('BonusByCreating', 0),
+            ('BonusByGrinding', 0), ('GrindingNum', 0),
+        ]
+        return cls._obj(
+            *(cls._w(app.h(k), 7, 4, v & 0xffffffff) for k, v in vals),
+            cls._arr('EquipmentAccessoryIdArray', 5, 2, 3, b'\xff' * 6 + bytes(2)),
+            cls._arr('BowgunCustomizeId', 7, 4, 2, bytes(8)),
+            cls._arr('EquipmentGemIndex', 5, 2, 15, bytes(32)),
+        )
+
+    @classmethod
+    def _build_save(
+        cls,
+        *,
+        beta=False,
+        oa_bits=(),
+        ow_bits=None,
+        charm=(-1, -1),
+        presets=(),
+        cur_armor=((0, -1),) * 5,
+        cur_vis=0x1111,
+        main_weapon=False,
+    ):
+        ow_bits = ow_bits or {}
+        count = 10000 if beta else 2400
+        empty = cls._obj(*(cls._w(app.h(k), 7, 4, v) for k, v in
+                           [('Category_Gender', 141), ('FreeVal0', 0), ('FreeVal1', 0),
+                            ('FreeVal2', 0), ('EntryNum', 0)]))
+        head = cls._equip_slot(13, 0, 0) if main_weapon else cls._equip_slot(141)
+        eq_box = cls._arr('_EquipBox', 17, 0, count, head + empty * (count - 1))
+        oa_flags = cls._bitset('_OuterArmorFlags', oa_bits, 497 * 5 * 2 if beta else 241 * 5 * 2)
+        ow_fields = [cls._bitset(fn, ow_bits.get(wt, ()), 256) for wt, fn in enumerate(app.OUTER_WEAPON_FIELDS)]
+        ow_param = cls._nested('_OuterWeaponFlagParam', *ow_fields)
+        ce = cls._nested(
+            '_CharmEquipped',
+            struct.pack('<2IIi', app.h('MainCharm'), 7, 4, charm[0]),
+            struct.pack('<2IIi', app.h('SubCharm'), 7, 4, charm[1]),
+        )
+        app_ms = cls._arr('_AppearanceMySet', 17, 0, len(presets), b''.join(presets))
+        cur_w = cls._arr('OuterMainWeaponCurrent', 5, 2, 14, struct.pack('<14h', *([-1] * 14)))
+        res_w = cls._arr('OuterReserveWeaponCurrent', 5, 2, 14, struct.pack('<14h', *([-1] * 14)))
+        worn = ([0] if main_weapon else [-1]) + [-1] * 14
+        eq_fields = [
+            eq_box,
+            cls._arr('_AccessoryBox', 17, 0, 0, b''),
+            cls._nested('_EquipIndex', cls._arr('Index', 7, 4, 15, struct.pack('<15i', *worn))),
+            oa_flags,
+            ow_param,
+            ce,
+            app_ms,
+            cls._outer_armor_struct('_OuterArmorCurrent', cur_armor),
+            cur_w,
+            res_w,
+            cls._pigment(),
+            cls._w(app.h('_EquipVisible'), 7, 4, cur_vis),
+        ]
+        equip = cls._nested('_Equip', *eq_fields)
+        flags = cls._w(app.h('_MissionClearFlag'), 17, 2, 0x1ca59446,
+                       0x861ab707, 0xffffffff, 8, 4, 47, 0) + bytes(188) + cls._w(0xb8190ec9, 7, 4, 1504)
+        return bytes(4) + cls._obj(equip, cls._nested('_Item', cls._arr('_BoxItem', 17, 0, 0, b'')),
+                                   cls._nested('_Mission', flags)) + b'tail'
+
+    def test_in_place_cleanup_misaligned_armor_weapon_and_charm(self):
+        # Beta has:
+        # - Valid LR/HR male armor bit (series 1, part 0) -> bit 5
+        # - Valid Beta MR armor bit (series 383, part 0) -> bit 383*5 = 1915
+        # - Legacy misaligned Retail B-type bits that landed in series 241..481 (e.g. series 241->1205, 400->2000)
+        # - Invalid GS outer weapon bit 73 + valid GS bit 0
+        # - Legacy dirty _CharmEquipped (-1, 29) and preset charm (4, -1)
+        sid = 76561197960265728 + 123
+        src = self._build_save(beta=False, main_weapon=True)
+        beta_preset = self._app_preset(
+            'BetaSlot0', 0, [-1] * 15, [(0, -1)] * 5, 0xaaaa, charm=(4, -1)
+        )
+        beta = self._build_save(
+            beta=True,
+            oa_bits=(5, 1915, 1205, 2000),
+            ow_bits={0: (0, 73)},
+            charm=(-1, 29),
+            presets=[beta_preset],
+        )
+        for wear, sync_all in ((False, False), (True, False), (True, True)):
+            with self.subTest(wear=wear, sync_all=sync_all):
+                end, role = app.obj(beta, 4)
+                raw, stats, recs, skips, missing = app.merge(
+                    src, app.obj(src, 4)[1], beta, role, sid, end, wear=wear, sync_all=sync_all
+                )
+                self.assertIsNotNone(raw)
+                self.assertEqual(skips['outer_armor_cleaned'], 2)
+                self.assertEqual(skips['outer_weapon_cleaned'], 1)
+                self.assertEqual(skips['charm_cleaned'], 2)
+
+                out = app.sc.unpack_save(raw, sid)
+                end2, role2 = app.obj(out, 4)
+                eq2 = app.sub(out, role2, '_Equip')
+                off_a, ln_a, mx_a = app.read_bitset(out, eq2, '_OuterArmorFlags')
+                self.assertEqual(app.am.bits_of(out[off_a:off_a + ln_a], mx_a), {5, 1915})
+                owf2 = app.sub(out, eq2, '_OuterWeaponFlagParam')
+                off_w, ln_w, mx_w = app.read_bitset(out, owf2, '_LongSword')
+                self.assertEqual(app.am.bits_of(out[off_w:off_w + ln_w], mx_w), {0})
+
+                ce2 = app.sub(out, eq2, '_CharmEquipped')
+                self.assertEqual(struct.unpack_from('<i', out, ce2[app.h('MainCharm')][0] + 12)[0], -1)
+                self.assertEqual(struct.unpack_from('<i', out, ce2[app.h('SubCharm')][0] + 12)[0], -1)
+                for _, _, _, el in app.iter_obj_array(out, eq2, app.h('_AppearanceMySet')):
+                    mce = app.sub(out, el, '_CharmEquipped')
+                    self.assertEqual(struct.unpack_from('<i', out, mce[app.h('MainCharm')][0] + 12)[0], -1)
+                    self.assertEqual(struct.unpack_from('<i', out, mce[app.h('SubCharm')][0] + 12)[0], -1)
+
+                # 2nd pass must be strictly idempotent.
+                raw2, *_ = app.merge(src, app.obj(src, 4)[1], out, role2, sid, end2, wear=wear, sync_all=sync_all)
+                self.assertIsNone(raw2)
+
+    def test_appearance_myset_preserves_beta_visible_when_all_armor_cleared(self):
+        # Retail preset has broken OneSet (series 207) + valid GS outer weapon (0, 0) + Retail _EquipVisible=0xdead
+        # Because all armor was cleared while a valid weapon survived, the preset is copied
+        # with _EquipVisible preserved from Beta (0xbeef), and 2nd pass is idempotent.
+        sid = 76561197960265728 + 123
+        valid_ser = next(s for cat, s, p in app.gear if cat in (0, 1) and s not in app.ONE_SET_ARMOR_SERIES)
+        broken_oneset = [(207, 0), (207, 0), (207, 0), (valid_ser, 0), (valid_ser, 0)]
+        r_eidx = [0, 0, -1, -1] + [0] * 11  # valid main outer GS id=0
+        retail_preset = self._app_preset(
+            'BrokenOneSetWithWeapon', 0, r_eidx, broken_oneset, 0xdead, apply_a=(0, 1), charm=(5, 6)
+        )
+        beta_free = self._app_preset(
+            '', 1, [-1] * 15, [(0, -1)] * 5, 0xbeef, charm=(4, -1)
+        )
+        src = self._build_save(beta=False, presets=[retail_preset])
+        beta = self._build_save(beta=True, presets=[beta_free])
+
+        end, role = app.obj(beta, 4)
+        raw, stats, recs, skips, missing = app.merge(src, app.obj(src, 4)[1], beta, role, sid, end)
+        self.assertIsNotNone(raw)
+        self.assertEqual(skips['appearance_myset'], 1)
+
+        out = app.sc.unpack_save(raw, sid)
+        end2, role2 = app.obj(out, 4)
+        eq2 = app.sub(out, role2, '_Equip')
+        presets = list(app.iter_obj_array(out, eq2, app.h('_AppearanceMySet')))
+        _, _, _, el = presets[0]
+        self.assertEqual(struct.unpack_from('<I', out, el[app.h('_EquipVisible')][0] + 12)[0], 0xbeef)
+        mce = app.sub(out, el, '_CharmEquipped')
+        self.assertEqual(struct.unpack_from('<i', out, mce[app.h('MainCharm')][0] + 12)[0], -1)
+        self.assertEqual(struct.unpack_from('<i', out, mce[app.h('SubCharm')][0] + 12)[0], -1)
+
+        raw2, *_ = app.merge(src, app.obj(src, 4)[1], out, role2, sid, end2)
+        self.assertIsNone(raw2)
+
+    def test_start_cmd_missing_runtime_warning(self):
+        start_cmd = Path(__file__).resolve().parent / 'Start.cmd'
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = Path(tmp) / 'Start.cmd'
+            shutil.copyfile(start_cmd, dst)
+            proc = subprocess.run(
+                ['cmd.exe', '/c', str(dst)],
+                cwd=tmp,
+                input=b'\r\n',
+                capture_output=True,
+                timeout=10,
+            )
+        self.assertEqual(proc.returncode, 1)
+        out_text = proc.stdout.decode('utf-8', errors='replace')
+        self.assertIn('找不到内置运行环境', out_text)
+        self.assertIn('Source code', out_text)
