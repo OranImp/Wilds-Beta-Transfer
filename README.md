@@ -4,6 +4,8 @@
 
 **[下载 v0.6.3 便携版](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.6.3/Wilds-Beta-Transfer-0.6.3-Win64.zip)** · [版本说明与校验值](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.6.3)
 
+**[下载 v0.6.4-beta.1 测试版 / Pre-release](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.6.4-beta.1/Wilds-Beta-Transfer-0.6.4-beta.1-Win64.zip)** · [测试版说明](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.6.4-beta.1)：放开 Beta 客户端已有 `ch03` 模型的 13 套纯外观 / 付费 DLC 防具白名单（35 个部件，含宇宙机装、毛茸茸兽耳/兽尾、公会骑士等），**尚未实机验证**（受 Steam AppID 鉴权限制可能仍需搭配相关 Mod 或以游戏实际表现为准）。
+
 **v0.6.3 搬家目录兼容与手动定位**：兼容 Steam / `userdata` / `LocalAppData` 目录为 NTFS 联接点或符号链接（如 C 盘搬家工具迁移后）的场景，自动切换至实际目录；若存档内部仍存在链接或联接，报错直接打印具体命中路径与目标位置；当默认 Steam 目录找不到存档或读取失败时，支持手动输入或拖入 Steam 目录、`userdata` 目录、账号目录或 Beta 存档目录/文件。
 
 **v0.6.2 原位清理与启动提示**：自动原位清理 Beta 原存档中遗留的错位/不兼容外观解锁位与无效饰物绑定（可直接原位修复 `v0.6` 或旧脚本残留），修复残缺外观组合的 `_EquipVisible` 对称性，并在 `Start.cmd` 加入缺少运行环境时的中文提醒。

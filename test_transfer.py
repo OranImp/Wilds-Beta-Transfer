@@ -462,8 +462,8 @@ class V06FeaturesTests(unittest.TestCase):
 
     def test_sanitize_outer_armor_5parts_mixed_and_oneset(self):
         valid_ser = next(s for cat, s, p in app.gear if cat in (0, 1) and s not in app.ONE_SET_ARMOR_SERIES and all((0, s, pp) in app.gear or (1, s, pp) in app.gear for pp in range(5)))
-        # Mixed valid + DLC (157) + invalid gender (2)
-        b_mix, d_mix = self._build_outer_armor_5parts([(valid_ser, 0), (157, 0), (valid_ser, 2), (0, -1), (valid_ser, 1)])
+        # Mixed valid + absent series (239) + invalid gender (2)
+        b_mix, d_mix = self._build_outer_armor_5parts([(valid_ser, 0), (239, 0), (valid_ser, 2), (0, -1), (valid_ser, 1)])
         san, clr = app.sanitize_outer_armor_5parts(b_mix, d_mix, app.gear)
         self.assertEqual(san, [(valid_ser, 0), (0, -1), (0, -1), (0, -1), (valid_ser, 1)])
         self.assertEqual(clr, {1, 2})

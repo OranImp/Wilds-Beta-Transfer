@@ -193,6 +193,27 @@ OUTER_WEAPON_FIELDS=('_LongSword','_ShortSword','_TwinSword','_Tachi','_Hammer',
 ONE_SET_ARMOR_SERIES=frozenset({207})
 # Beta armorseriesdata_mr.user.3 MR series indices (`Enums_Internal.hpp` AppID 3065170).
 BETA_MR_ARMOR_SERIES=frozenset({383,384,385,386,387})
+# Beta outerarmordata.user.3 layered-only / paid DLC armor (series, part) pairs with ch03 models in Beta PAK:
+# 137 花妖猩α, 138 公会王牌α, 155 公会骑士, 156 龙人族之耳, 157 兵之甲冑, 158 剑豪独眼罩,
+# 159 鬼角假发, 172 贵族, 174 萌芽头冠, 176 霹雳舞猫, 178 毛茸茸兽耳, 180 毛茸茸兽尾, 182 宇宙机装
+OUTER_ARMOR_EXTRA=frozenset({
+ (137,0),
+ (138,1),(138,2),(138,3),(138,4),
+ (155,0),(155,1),(155,2),(155,3),(155,4),
+ (156,0),
+ (157,0),(157,1),(157,2),(157,3),(157,4),
+ (158,0),
+ (159,0),
+ (172,0),(172,1),(172,2),(172,3),(172,4),
+ (174,0),
+ (176,0),(176,1),(176,2),(176,4),
+ (178,0),
+ (180,3),
+ (182,0),(182,1),(182,2),(182,3),(182,4),
+})
+
+def valid_outer_armor(series,part,valid_gear=gear):
+ return (0,series,part) in valid_gear or (1,series,part) in valid_gear or (series,part) in OUTER_ARMOR_EXTRA
 
 def mandrake_decode(buf,off):
  v,m=struct.unpack_from('<2q',buf,off)
@@ -202,7 +223,7 @@ def remap_outer_armor_bit(bit,valid_gear):
  if bit<0:return None
  gender,series,part=am.split(bit,am.RETAIL_SERIES_MAX)
  if gender not in (0,1) or not (0<=series<am.BETA_SERIES_MAX):return None
- if (0,series,part) in valid_gear or (1,series,part) in valid_gear:
+ if valid_outer_armor(series,part,valid_gear):
   return am.join(gender,series,part,am.BETA_SERIES_MAX)
  return None
 
@@ -325,7 +346,7 @@ def sanitize_outer_armor_5parts(buf,struct_dict,valid_gear,one_set_series=ONE_SE
   if ser in one_set_series and gen!=-1:has_one_set=True
   if gen==-1 or ser==0:
    out.append((0,-1))
-  elif gen in (0,1) and ((0,ser,part) in valid_gear or (1,ser,part) in valid_gear):
+  elif gen in (0,1) and valid_outer_armor(ser,part,valid_gear):
    out.append((ser,gen))
   else:
    out.append((0,-1));cleared.add(part)
@@ -591,7 +612,7 @@ def merge(a,x,b,y,sid,eb,wear=False,sync_all=False):
   if h('_OuterArmorFlags') in eq_r:
    roa_off,roa_len,roa_max=read_bitset(a,eq_r,'_OuterArmorFlags')
    rbits=am.bits_of(a[roa_off:roa_off+roa_len],roa_max)
-   mapped=am.remap_bits(rbits,am.RETAIL_SERIES_MAX,am.BETA_SERIES_MAX,blimit,valid=lambda _g,s,p:(0,s,p) in gear or (1,s,p) in gear)
+   mapped=am.remap_bits(rbits,am.RETAIL_SERIES_MAX,am.BETA_SERIES_MAX,blimit,valid=lambda _g,s,p:valid_outer_armor(s,p,gear))
    oa_added=0
    for bbit in sorted(mapped):
     idx=boa_off+bbit//8;mask=1<<(bbit%8)
@@ -1357,7 +1378,7 @@ def locate_steam_dir(raw_text):
  raise ValueError('未在该路径下找到 Steam 的 userdata 或 3065170 存档目录，请拖入 Steam 目录、userdata 目录或 Beta 存档目录。')
 
 def main():
- print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.6.3')
+ print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.6.4-beta.1')
  print('请先退出游戏并等待 Steam 云同步完成。')
  closed()
  print('1 自动查找并预览合并    2 回档    3 立即备份')
