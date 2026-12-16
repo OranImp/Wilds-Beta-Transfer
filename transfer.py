@@ -1508,7 +1508,7 @@ def locate_steam_dir(raw_text):
  raise ValueError('未在该路径下找到 Steam 的 userdata、GSE Saves 或 3065170 存档目录，请拖入 Steam 目录、userdata 目录、GSE Saves 目录或 Beta 存档目录。')
 
 def main():
- print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.6.4-beta.1')
+ print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.6.5')
  print('请先退出游戏并等待 Steam 云同步完成。')
  closed()
  print('1 自动查找并预览合并    2 回档    3 立即备份')

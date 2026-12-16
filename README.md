@@ -2,6 +2,10 @@
 
 将 Steam 正式版《怪物猎人：荒野》的猎人装备、装饰品和道具箱内容合并到同一 Steam 账号下的 Ascendance Beta 角色。适用于 Windows x64。
 
+**[下载 v0.6.5 便携版](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.6.5/Wilds-Beta-Transfer-0.6.5-Win64.zip)** · [版本说明与校验值](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.6.5)
+
+**v0.6.5 离线套件（GSE 模拟层）兼容**：自动识别并优先使用 `%APPDATA%\GSE Saves\3065170\remote\win64_save\` 下的 Beta 存档，正式版存档自动回落到 Steam `userdata` 的 `2246340` 目录；汇总 GSE 配置与本机 Steam 账号作为候选，按存档校验结果分别为正式版与 Beta 反推身份，兼容两端由不同账号加密的离线套件；手动定位支持拖入 `GSE Saves` 目录。
+
 **[下载 v0.6.3 便携版](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.6.3/Wilds-Beta-Transfer-0.6.3-Win64.zip)** · [版本说明与校验值](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.6.3)
 
 **[下载 v0.6.4-beta.1 测试版 / Pre-release](https://github.com/OranImp/Wilds-Beta-Transfer/releases/download/v0.6.4-beta.1/Wilds-Beta-Transfer-0.6.4-beta.1-Win64.zip)** · [测试版说明](https://github.com/OranImp/Wilds-Beta-Transfer/releases/tag/v0.6.4-beta.1)：放开 Beta 客户端已有 `ch03` 模型的 13 套纯外观 / 付费 DLC 防具白名单（35 个部件，含宇宙机装、毛茸茸兽耳/兽尾、公会骑士等），**尚未实机验证**（受 Steam AppID 鉴权限制可能仍需搭配相关 Mod 或以游戏实际表现为准）。
@@ -82,7 +86,7 @@
 ## 快速使用
 
 1. 准备正式版存档并在本机保存 Beta 角色，退出游戏，等待 Steam 云同步完成。
-2. 下载 `Wilds-Beta-Transfer-0.6.3-Win64.zip` 便携版压缩包，**请勿在压缩包内直接双击运行，请先完整解压到普通可写文件夹后再双击 `Start.cmd`**；**请勿下载 GitHub 自动生成的 `Source code` 源码包**（不含 Python 运行环境），请下载 Release 页面的 Win64 便携版压缩包。
+2. 下载 `Wilds-Beta-Transfer-0.6.5-Win64.zip` 便携版压缩包，**请勿在压缩包内直接双击运行，请先完整解压到普通可写文件夹后再双击 `Start.cmd`**；**请勿下载 GitHub 自动生成的 `Source code` 源码包**（不含 Python 运行环境），请下载 Release 页面的 Win64 便携版压缩包。
 3. 选择操作模式：**3** 立即备份，**2** 回档，**1** 自动查找并预览合并，**4** 导入本地或云存档文件（无需安装正式版）。工具已内置存档编解码，无需联网下载组件，也无需设置代理。
 4. 合并时选本机 Steam 用户，分别选择正式版来源角色和 Beta 目标角色。回车保留 Beta 当前穿戴，输入 **WEAR** 同步当前装备穿戴，输入 **ALL** 额外同步猎人当前外观、随身道具与快捷轮盘。三种方式都会合并库存、个人组合、猎人外观解锁位、机械零件、资金/公会点数并补齐强化标记。预览后输入 **APPLY** 写入，直接回车取消。
 
