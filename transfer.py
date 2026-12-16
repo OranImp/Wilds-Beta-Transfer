@@ -1021,6 +1021,10 @@ def choose(label,seq,*,character=False):
   if not n:raise SystemExit()
  if not n.isdigit() or not 1<=int(n)<=len(seq):raise ValueError('序号无效')
  return seq[int(n)-1][1]
+def user_label(name,path):
+ """给用户列表加一行说明，避免把「选择账号」误读成「选择覆盖方向」。"""
+ if name=='gse':return f'{name}  （Steam 模拟层托管：Beta 存档在此）'
+ return name
 def closed():
  exe=Path(os.environ['SystemRoot'])/'System32/tasklist.exe'
  found=subprocess.check_output([str(exe),'/FI','IMAGENAME eq MonsterHunterWilds.exe','/FO','CSV','/NH'])
@@ -1034,6 +1038,108 @@ def checked_path(p):
    hint=f' -> {target}' if target else ''
    raise ValueError(f'路径包含链接或联接：{part}{hint}，请使用实际目录。')
  return p
+
+def gse_save_root():
+ """返回 GSE 模拟层托管目录；不存在返回 None。"""
+ try:base_dir=Path(os.environ['APPDATA'])/'GSE Saves'
+ except KeyError:return None
+ return base_dir if base_dir.is_dir() else None
+
+def find_gse_users(action,backups):
+ """把 GSE 布局包装成上游期望的 (user_name, user_path) 形态。"""
+ root=gse_save_root()
+ if root is None:return []
+ beta=beta_save_dir(root)
+ ret=retail_save_dir(root)
+ if action in ('1','4') and not any((beta/f'SS4_data00{j}Slot.bin').is_file() for j in (2,3,4)):return []
+ if action=='2' and not any((backups/'gse').glob('*/info.json')):return []
+ if action=='3' and not (ret.is_dir() or beta.is_dir()):return []
+ return [('gse',root)]
+
+def gse_layout(user):
+ """判断目录是否为 GSE 模拟层托管根（含 3065170 / 2246340 子目录）。"""
+ if user is None:return False
+ if user.name.lower()!='gse saves':return False
+ return (user/'3065170').is_dir() or (user/'2246340').is_dir()
+
+def steam_install_dirs():
+ """枚举本机 Steam 安装目录，用于在 GSE 布局下定位正式版存档。"""
+ out=[]
+ try:out.append(Path(winreg.QueryValueEx(winreg.OpenKey(winreg.HKEY_CURRENT_USER,r'Software\Valve\Steam'),'SteamPath')[0]))
+ except OSError:pass
+ for guess in (r'C:\Program Files (x86)\Steam',r'C:\Program Files\Steam'):
+  p=Path(guess)
+  if p.is_dir():out.append(p)
+ seen=set();uniq=[]
+ for p in out:
+  key=str(p).lower()
+  if key in seen:continue
+  seen.add(key);uniq.append(p)
+ return uniq
+
+def beta_save_dir(user):
+ """Beta 存档目录：GSE 布局取 3065170，Steam 布局取 userdata/<id>/3065170。"""
+ if gse_layout(user):return user/'3065170'/'remote'/'win64_save'
+ return user/'3065170/remote/win64_save'
+
+def retail_save_dir(user):
+ """正式版存档目录。
+
+ GSE 布局下 GSE Saves 里通常没有 2246340（正式版由真 Steam 托管），
+ 因此回落到本机 Steam userdata 中任意账号的 2246340 目录。
+ """
+ if not gse_layout(user):return user/'2246340/remote/win64_save'
+ own=user/'2246340'/'remote'/'win64_save'
+ if own.is_dir():return own
+ for steam in steam_install_dirs():
+  ud=steam/'userdata'
+  if not ud.is_dir():continue
+  for acct in sorted(ud.glob('*')):
+   cand=acct/'2246340'/'remote'/'win64_save'
+   if cand.is_dir() and any(cand.glob('*.bin')):return cand
+ return own
+
+def identity_candidates(user):
+ """给出所有可尝试的 SteamID64 候选，用于试解反推。
+
+ 不信任任何单一配置：GSE 的 settings 与 Steam userdata 账号名都可能
+ 与存档实际加密身份不符（实测两者确实不同），所以全部作为候选。
+ """
+ out=[]
+ def push(value):
+  if isinstance(value,int) and value>0 and value not in out:out.append(value)
+ if gse_layout(user):
+  conf=user/'settings'/'configs.user.ini'
+  try:
+   for line in conf.read_text(encoding='utf8').splitlines():
+    key,sep,value=line.partition('=')
+    if sep and key.strip().lower()=='account_steamid' and value.strip().isdigit():
+     push(int(value.strip()))
+  except OSError:pass
+ for steam in steam_install_dirs():
+  ud=steam/'userdata'
+  if not ud.is_dir():continue
+  for acct in sorted(ud.glob('*')):
+   if acct.name.isascii() and acct.name.isdigit():
+    push(int(acct.name)+76561197960265728)
+ if not gse_layout(user) and user.name.isascii() and user.name.isdigit():
+  push(int(user.name)+76561197960265728)
+ return out
+
+def resolve_steamid(samples,candidates):
+ """逐个候选 SteamID64 试解，返回第一个通过 CityHash64 校验的。"""
+ raw=None
+ for data in samples:
+  if data and data[:4]==b'DSSS':raw=data;break
+ if raw is None:raise ValueError('没有可用于判定账号的存档文件。')
+ tried=set()
+ for sid in candidates:
+  if sid in tried:continue
+  tried.add(sid)
+  try:sc.unpack_save(raw,sid)
+  except Exception:continue
+  return sid
+ return None
 
 def resolve_dir_root(path,label=None):
  p=Path(path).absolute()
@@ -1054,6 +1160,7 @@ def valid_name(k,n):
 def snapshot(ret,beta):
  files={}
  for k,d in [('Retail',ret),('Beta',beta)]:
+  if d is None:continue
   checked_path(d)
   if not d.exists():continue
   for p in d.iterdir():
@@ -1267,11 +1374,11 @@ def ask_source():
   except (ValueError,OSError) as exc:print(exc)
 
 def run(user,action,backups):
- sid=int(user.name)+76561197960265728
- ret=user/'2246340/remote/win64_save';beta=user/'3065170/remote/win64_save'
+ ret=retail_save_dir(user);beta=beta_save_dir(user)
+ account='gse' if gse_layout(user) else user.name
  if action in ('1','4'):print('正在读取本地存档，请稍候。看到输入提示后再操作，无需重复按回车。',flush=True)
  old=snapshot(ret,beta)
- home=backups/user.name
+ home=backups/account
  save=home/datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')
  if action in ('2','3'):
   return manage(action,home,save,ret,beta,old)
@@ -1283,8 +1390,19 @@ def run(user,action,backups):
   external,source=selected
   print('只读来源',external)
  print('正在读取正式版角色，可能需要几秒钟。请等待角色列表出现，不要重复按回车。',flush=True)
+ candidates=identity_candidates(user)
+ beta_samples=[old[('Beta',f'SS4_data00{j}Slot.bin')] for j in (2,3,4) if ('Beta',f'SS4_data00{j}Slot.bin') in old]
+ # 正式版与 Beta 可能由不同账号加密（GSE 模拟层 vs 真 Steam），分别反推。
+ sid_retail=resolve_steamid([source],candidates)
+ sid_beta=resolve_steamid(beta_samples,candidates) if beta_samples else sid_retail
+ if sid_retail is None:
+  raise ValueError('无法确定正式版存档对应的 Steam 账号，已停止。请确认存档与账号一致。')
+ if sid_beta is None:
+  raise ValueError('无法确定 Beta 存档对应的 Steam 账号，已停止。请确认存档与账号一致。')
+ if sid_retail!=sid_beta:
+  print('提示：正式版与 Beta 存档由不同账号加密，已分别处理。')
  try:
-  a=sc.unpack_save(source,sid)
+  a=sc.unpack_save(source,sid_retail)
   if u(a,28)!=3 or u(a,12)!=h('_Data'):raise ValueError()
  except Exception as exc:
   raise ValueError('无法读取正式版角色。请核对 Steam 账号、文件版本及完整性，使用 data001Slot.bin。') from exc
@@ -1297,7 +1415,7 @@ def run(user,action,backups):
  slots=[f'SS4_data00{j}Slot.bin' for j in (2,3,4) if ('Beta',f'SS4_data00{j}Slot.bin') in old]
  for index,filename in enumerate(slots,1):
   print(f'正在读取 Beta 角色存档（{index}/{len(slots)}），请稍候，无需按回车。',flush=True)
-  p=sc.unpack_save(old['Beta',filename],sid)
+  p=sc.unpack_save(old['Beta',filename],sid_beta)
   if u(p,4)!=211:raise ValueError('不兼容的 Beta 存档')
   if not u(p,24):continue
   end,n,d=slot(p,4,211)
@@ -1308,7 +1426,7 @@ def run(user,action,backups):
   print('未选择有效模式，已取消。')
   return
  print('正在合并副本并回读验证，请等待预览结果，不要按回车。',flush=True)
- raw,stats,rec,sk,missing=merge(a,x,b,y,sid,end,wear=choice in ('WEAR','ALL'),sync_all=choice=='ALL')
+ raw,stats,rec,sk,missing=merge(a,x,b,y,sid_beta,end,wear=choice in ('WEAR','ALL'),sync_all=choice=='ALL')
  print('将补齐装备强化任务完成标记：'+'、'.join(missing) if missing else '装备强化任务完成标记 002170、010115 均已开启。')
  if sk['repaired_glaives']:print(f"已自动修复 {sk['repaired_glaives']} 把现有 Beta 操虫棍的异常猎虫索引。")
  print('新增装备',len(rec),'件，跳过相同装备',sk['duplicate'],'件，无法匹配',sk['gear'],'件')
@@ -1346,7 +1464,16 @@ def find_users(userdata,action,backups,only_user=None):
  candidates=[only_user] if only_user is not None else sorted(userdata.glob('*'))
  users=[]
  for user in candidates:
-  if not user.is_dir() or not user.name.isascii() or not user.name.isdigit():continue
+  if not user.is_dir():continue
+  if gse_layout(user):
+   ret=user/'2246340'/'remote'/'win64_save'
+   beta=user/'3065170'/'remote'/'win64_save'
+   if action in ('1','4') and not any((beta/f'SS4_data00{j}Slot.bin').is_file() for j in (2,3,4)):continue
+   if action=='2' and not any((backups/'gse').glob('*/info.json')):continue
+   if action=='3' and not (ret.is_dir() or beta.is_dir()):continue
+   users.append(('gse',user))
+   continue
+  if not user.name.isascii() or not user.name.isdigit():continue
   ret=user/'2246340/remote/win64_save'
   beta=user/'3065170/remote/win64_save'
   if action in ('1','4') and not any((beta/f'SS4_data00{j}Slot.bin').is_file() for j in (2,3,4)):continue
@@ -1375,7 +1502,10 @@ def locate_steam_dir(raw_text):
  if p.name.lower()=='userdata' or any(c.is_dir() and c.name.isascii() and c.name.isdigit() and ((c/'3065170').is_dir() or (c/'2246340').is_dir()) for c in p.iterdir()):
   ud=resolve_dir_root(p,'Steam userdata 目录')
   return ud,None
- raise ValueError('未在该路径下找到 Steam 的 userdata 或 3065170 存档目录，请拖入 Steam 目录、userdata 目录或 Beta 存档目录。')
+ if p.name.lower()=='gse saves' or (p.name.isascii() and p.name.isdigit() and p.name in ('3065170','2246340') and p.parent.name.lower()=='gse saves') or any(c.is_dir() and c.name in ('3065170','2246340') for c in p.iterdir()):
+  root=resolve_dir_root(p if p.name.lower()=='gse saves' else (p.parent if p.name.isascii() and p.name.isdigit() else p),'GSE Saves 目录')
+  return root,root/'gse'
+ raise ValueError('未在该路径下找到 Steam 的 userdata、GSE Saves 或 3065170 存档目录，请拖入 Steam 目录、userdata 目录、GSE Saves 目录或 Beta 存档目录。')
 
 def main():
  print('荒野  ·  Steam 正式版 → Ascendance Beta  |  实验版 0.6.4-beta.1')
@@ -1388,17 +1518,25 @@ def main():
  except OSError:auto_steam=Path(r'C:\Program Files (x86)\Steam')
  backups=resolve_dir_root(Path(os.environ['LOCALAPPDATA']),'LocalAppData 目录')/'WildsBetaTransfer'/'Backups'
  users=[]
+ # GSE 模拟层是离线套件实际读写的存档位置，优先于 Steam userdata。
+ # 两者可能同时存在同名 SS4_*.bin 但内容不同，顺序颠倒会写错存档。
  try:
-  if (auto_steam/'userdata').is_dir():
-   st=resolve_dir_root(auto_steam,'Steam 目录')
-   ud=resolve_dir_root(st/'userdata','Steam userdata 目录')
-   users=find_users(ud,action,backups)
- except ValueError as exc:
-  print('自动查找 Steam 目录失败：',exc)
+  users=find_gse_users(action,backups)
+  if users:print(f'使用 Steam 模拟层（GSE Saves）托管目录：{users[0][1]}')
+ except (ValueError,OSError) as exc:
+  print('查找 GSE 模拟层目录失败：',exc)
  if not users:
-  print(f'未在默认 Steam 目录（{auto_steam}）下找到可用存档。')
+  try:
+   if (auto_steam/'userdata').is_dir():
+    st=resolve_dir_root(auto_steam,'Steam 目录')
+    ud=resolve_dir_root(st/'userdata','Steam userdata 目录')
+    users=find_users(ud,action,backups)
+  except ValueError as exc:
+   print('自动查找 Steam 目录失败：',exc)
+ if not users:
+  print(f'未在 GSE 模拟层目录与默认 Steam 目录（{auto_steam}）下找到可用存档。')
   while not users:
-   raw=input('请手动输入或拖入 Steam 目录、userdata 目录或 Beta 存档目录（回车退出） > ').strip()
+   raw=input('请手动输入或拖入 Steam 目录、userdata 目录、GSE Saves 目录或 Beta 存档目录（回车退出） > ').strip()
    if not raw:return
    try:
     ud,only_user=locate_steam_dir(raw)
@@ -1407,7 +1545,7 @@ def main():
      print('该目录下账号没有可回档的备份记录。' if action=='2' else '该目录下未找到所需存档（请确认已创建并保存 Beta 角色，或核对目录是否正确）。')
    except (ValueError,OSError) as exc:
     print(exc)
- user=choose('选择 Steam 本机用户',users)
+ user=choose('选择要操作的存档账号（合并方向固定为：正式版 → Beta，正式版只读）',[(user_label(n,p),p) for n,p in users])
  run(user,action,backups)
 if __name__=='__main__':
  try:main()

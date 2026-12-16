@@ -106,6 +106,51 @@
 
 程序按文件替换，写入失败会尝试还原已替换的文件。多文件回档期间不要启动游戏、关闭窗口或断电。出现异常请先保留备份并核对 Steam 云同步状态。
 
+## 离线套件（GSE 模拟层）兼容
+
+本项目可直接用于 **MHWilds Offline Kit** 一类使用 Steam 模拟层（Goldberg / GSE）的离线环境，无需手动改路径。
+
+### 存档位置自动识别
+
+工具会按以下顺序查找存档，**GSE 模拟层优先于 Steam userdata**：
+
+| 版本 | 默认位置 |
+|---|---|
+| Beta（3065170） | `%APPDATA%\GSE Saves\3065170\remote\win64_save\` |
+| 正式版（2246340） | `D:\...\Steam\userdata\<SteamID32>\2246340\remote\win64_save\` |
+
+正式版存档始终由真 Steam 托管，因此 GSE 布局下会自动回落到本机 Steam `userdata` 中对应账号的 `2246340` 目录；若 `%APPDATA%\GSE Saves\2246340` 存在则直接使用。手动导入（选项 **4**）仍可用于没有正式版安装的情况。
+
+> ⚠️ **同时存在两套 Beta 存档时，请确认工具选中的是 GSE 那一套。**
+> Steam `userdata\<id>\3065170\` 与 `%APPDATA%\GSE Saves\3065170\` 可能有同名 `SS4_*.bin`
+> 但内容不同（实测 SHA256 全不一致）。离线套件运行时读写的是 GSE 那套，
+> 对另一套合并不会生效。工具已默认优先 GSE，并在启动时打印所选目录。
+
+### 双身份自动反推
+
+GSE 模拟层的账号身份（`GSE Saves\settings\configs.user.ini` 里的 `account_steamid`）与
+真 Steam 账号可能不同，**两套存档会用不同密钥加密**。工具不会信任任何配置文件，而是：
+
+1. 汇总所有候选身份——GSE 配置里的 `account_steamid`、本机所有 Steam `userdata` 账号（SteamID32 + `76561197960265728`）；
+2. 对正式版与 Beta 存档**分别**逐个候选试解，以 CityHash64 校验通过为唯一判据；
+3. 若两者身份不同，打印提示并分别处理。
+
+因此即使 GSE 与 Steam 账号不一致，也能正确解密、合并并重新加密。
+
+### 环境要求
+
+`Start.cmd` 使用包内 `runtime\python.exe`。本项目在 **Python 3.14.7** 下测试全绿；
+Python 3.12 / 3.13 亦可运行。3.10 / 3.11 会因 `Path.is_junction()` 与
+`TestCase.enterContext()` 缺失导致部分单元测试失败（主程序本身不受影响）。
+
+运行全部测试（含 GSE 适配测试）：
+
+```
+runtime\python.exe -X utf8 -m unittest discover -s . -p "test_*.py"
+```
+
+当前共 **100 项**：上游 75 项 + `test_gse_layout.py` 25 项。
+
 ## 从源码运行
 
 在 Windows x64 的 Python 3.14 环境中运行 `python -X utf8 transfer.py`。请保留同目录下的 `save_codec.py`、`appearance_map.py` 与 `ids.json`。如需使用 Start.cmd，将 [Python 3.14.7 嵌入版](https://www.python.org/ftp/python/3.14.7/python-3.14.7-embed-amd64.zip) 解压到 `runtime` 子目录（便携版已内置，普通用户无需单独下载）。
